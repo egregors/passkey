@@ -3,6 +3,7 @@ module github.com/egregors/passkey/v2
 go 1.26.0
 
 require (
+	github.com/egregors/passkey v1.1.2
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/stretchr/testify v1.12.1

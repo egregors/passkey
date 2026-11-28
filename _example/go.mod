@@ -3,7 +3,7 @@ module example
 go 1.26.0
 
 require (
-	github.com/egregors/passkey v0.0.0-00010101000000-000000000000
+	github.com/egregors/passkey/v2 v0.0.0-00010101000000-000000000000
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/stretchr/testify v1.12.1
