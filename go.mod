@@ -1,4 +1,4 @@
-module github.com/egregors/passkey
+module github.com/egregors/passkey/v2
 
 go 1.26.0
 

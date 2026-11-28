@@ -14,8 +14,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/egregors/passkey"
-	"github.com/egregors/passkey/log"
+	"github.com/egregors/passkey/v2"
+	"github.com/egregors/passkey/v2/log"
 )
 
 //go:embed web/*
