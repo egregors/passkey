@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egregors/passkey/deps"
+	"github.com/egregors/passkey/v2/deps"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	logger "github.com/egregors/passkey/log"
+	logger "github.com/egregors/passkey/v2/log"
 )
 
 const (

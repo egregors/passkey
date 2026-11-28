@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/egregors/passkey/deps"
+	"github.com/egregors/passkey/v2/deps"
 )
 
 func withAllowedOrigin(r *http.Request) *http.Request {

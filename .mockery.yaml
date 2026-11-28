@@ -7,13 +7,13 @@ mockname: "Mock{{.InterfaceName}}"
 outpkg: "{{.PackageName}}"
 filename: "mock_{{.InterfaceName}}.go"
 packages:
-  github.com/egregors/passkey:
+  github.com/egregors/passkey/v2:
     interfaces:
       Logger:
       User:
       UserStore:
       SessionStore:
       WebAuthnInterface:
-  github.com/egregors/passkey/deps:
+  github.com/egregors/passkey/v2/deps:
     interfaces:
       WebAuthnInterface:

@@ -19,7 +19,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/egregors/passkey"
+	"github.com/egregors/passkey/v2"
 )
 
 func TestPrivateHandler(t *testing.T) {

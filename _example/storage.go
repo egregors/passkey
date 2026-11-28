@@ -10,7 +10,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/egregors/passkey"
+	"github.com/egregors/passkey/v2"
 )
 
 type UserStore struct {
