@@ -1,5 +1,3 @@
-github.com/egregors/passkey v1.1.2 h1:ir50uj06Cr/paWMo00XUly1hRg01LVTALmoJlrCIUgM=
-github.com/egregors/passkey v1.1.2/go.mod h1:JWKwFIZmMY7581hnsJaTMxnC9RNkfpSfLPrM3emGTBw=
 github.com/fxamacker/cbor/v2 v2.10.0 h1:HVF3T5vYwLqO81ebPirWEPNv2SMrUMD3HLnKgEr6uWE=
 github.com/fxamacker/cbor/v2 v2.10.0/go.mod h1:uSwlToFuT9BZAKRxxVm3qQC8DR4tlWl7D6pf20iRYH4=
 github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=

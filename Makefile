@@ -1,5 +1,5 @@
 PROJECT_NAME := "passkey"
-PKG := "github.com/egregors/$(PROJECT_NAME)"
+PKG := "github.com/egregors/$(PROJECT_NAME)/v2"
 PKG_LIST := $(shell go list ${PKG}/... | grep -v /vendor/)
 GO_FILES := $(shell find . -name '*.go' | grep -v /vendor/ | grep -v _test.go)
 GOLANGCI_LINT_VERSION := $(shell tr -d '[:space:]' < .golangci-lint-version)

@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/egregors/passkey/deps"
+	"github.com/egregors/passkey/v2/deps"
 )
 
 func body(key, value string) io.Reader {
