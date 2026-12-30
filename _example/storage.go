@@ -190,3 +190,202 @@ func sessionExpiration(data any) time.Time {
 		return time.Time{}
 	}
 }
+
+var _ passkey.RenewableUserSessionStore = (*RenewableUserSessionStore)(nil)
+
+// RenewableUserSessionStore is an in-memory reference implementation of
+// passkey.RenewableUserSessionStore. All methods share one record map, capacity
+// limit, and mutex so Delete and ExtendRenewable serialize cleanly.
+type RenewableUserSessionStore struct {
+	mu       sync.Mutex
+	sessions map[string]passkey.RenewableUserSessionData
+}
+
+// NewRenewableUserSessionStore creates an empty in-memory renewable user session store.
+func NewRenewableUserSessionStore() *RenewableUserSessionStore {
+	return &RenewableUserSessionStore{
+		sessions: make(map[string]passkey.RenewableUserSessionData),
+	}
+}
+
+func (s *RenewableUserSessionStore) Create(data passkey.UserSessionData) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	s.evictExpiredLocked(now)
+	if data.Expires.IsZero() || !now.Before(data.Expires) {
+		return "", fmt.Errorf("session has expired")
+	}
+	return s.insertLocked(passkey.RenewableUserSessionData{
+		Session: cloneUserSession(data),
+	})
+}
+
+func (s *RenewableUserSessionStore) CreateRenewable(data passkey.RenewableUserSessionData) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	s.evictExpiredLocked(now)
+	rec := cloneRenewableSession(data)
+	if !isValidRenewableRecord(rec, now) {
+		return "", fmt.Errorf("invalid renewable session")
+	}
+	return s.insertLocked(rec)
+}
+
+func (s *RenewableUserSessionStore) Get(token string) (*passkey.UserSessionData, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.sessions[token]
+	if !ok || isExpiredSessionRecord(rec, time.Now()) {
+		delete(s.sessions, token)
+		return nil, false
+	}
+	out := cloneUserSession(rec.Session)
+	return &out, true
+}
+
+func (s *RenewableUserSessionStore) GetRenewable(token string) (*passkey.RenewableUserSessionData, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	rec, ok := s.sessions[token]
+	if !ok {
+		return nil, false
+	}
+	if isExpiredSessionRecord(rec, now) {
+		delete(s.sessions, token)
+		return nil, false
+	}
+	if !isValidRenewableRecord(rec, now) {
+		return nil, false
+	}
+	out := cloneRenewableSession(rec)
+	return &out, true
+}
+
+func (s *RenewableUserSessionStore) Consume(token string) (*passkey.UserSessionData, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.sessions[token]
+	delete(s.sessions, token)
+	if !ok || isExpiredSessionRecord(rec, time.Now()) {
+		return nil, false
+	}
+	out := cloneUserSession(rec.Session)
+	return &out, true
+}
+
+func (s *RenewableUserSessionStore) Delete(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.sessions, token)
+}
+
+func (s *RenewableUserSessionStore) ExtendRenewable(token string, expected passkey.RenewableUserSessionData, newExpires time.Time) (passkey.SessionRenewalResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	current, ok := s.sessions[token]
+	if !ok {
+		return passkey.SessionRenewalInvalid, nil
+	}
+	if isExpiredSessionRecord(current, now) {
+		delete(s.sessions, token)
+		return passkey.SessionRenewalInvalid, nil
+	}
+	if !isValidRenewableRecord(current, now) {
+		return passkey.SessionRenewalInvalid, nil
+	}
+
+	exp := cloneRenewableSession(expected)
+	next := newExpires.UTC()
+	if exp.Session.Purpose != current.Session.Purpose ||
+		len(exp.Session.UserID) == 0 || !bytes.Equal(exp.Session.UserID, current.Session.UserID) ||
+		exp.Session.Expires.IsZero() || exp.AbsoluteExpires.IsZero() ||
+		!exp.AbsoluteExpires.Equal(current.AbsoluteExpires) ||
+		next.IsZero() || next.After(current.AbsoluteExpires) || !next.After(exp.Session.Expires) {
+		return passkey.SessionRenewalInvalid, nil
+	}
+
+	if !current.Session.Expires.Equal(exp.Session.Expires) {
+		if current.Session.Expires.After(exp.Session.Expires) {
+			return passkey.SessionRenewalAlreadyExtended, nil
+		}
+		return passkey.SessionRenewalInvalid, nil
+	}
+
+	current.Session.Expires = next
+	s.sessions[token] = current
+	return passkey.SessionRenewalExtended, nil
+}
+
+func (s *RenewableUserSessionStore) evictExpiredLocked(now time.Time) {
+	for token, rec := range s.sessions {
+		if isExpiredSessionRecord(rec, now) {
+			delete(s.sessions, token)
+		}
+	}
+}
+
+func (s *RenewableUserSessionStore) insertLocked(rec passkey.RenewableUserSessionData) (string, error) {
+	if len(s.sessions) >= sessionStoreCapacity {
+		return "", passkey.ErrSessionStoreFull
+	}
+	for {
+		token, err := genSessionID()
+		if err != nil {
+			return "", err
+		}
+		if _, exists := s.sessions[token]; !exists {
+			s.sessions[token] = rec
+			return token, nil
+		}
+	}
+}
+
+func isExpiredSessionRecord(rec passkey.RenewableUserSessionData, now time.Time) bool {
+	if rec.Session.Expires.IsZero() || !now.Before(rec.Session.Expires) {
+		return true
+	}
+	if !rec.AbsoluteExpires.IsZero() {
+		return !now.Before(rec.AbsoluteExpires) || rec.Session.Expires.After(rec.AbsoluteExpires)
+	}
+	return false
+}
+
+func isValidRenewableRecord(rec passkey.RenewableUserSessionData, now time.Time) bool {
+	return rec.Session.Purpose != "" &&
+		len(rec.Session.UserID) > 0 &&
+		!rec.Session.Expires.IsZero() &&
+		!rec.AbsoluteExpires.IsZero() &&
+		!rec.Session.Expires.After(rec.AbsoluteExpires) &&
+		now.Before(rec.Session.Expires) &&
+		now.Before(rec.AbsoluteExpires)
+}
+
+func cloneUserSession(s passkey.UserSessionData) passkey.UserSessionData {
+	return passkey.UserSessionData{
+		Purpose: s.Purpose,
+		UserID:  bytes.Clone(s.UserID),
+		Expires: s.Expires,
+	}
+}
+
+func cloneRenewableSession(rec passkey.RenewableUserSessionData) passkey.RenewableUserSessionData {
+	return passkey.RenewableUserSessionData{
+		Session: passkey.UserSessionData{
+			Purpose: rec.Session.Purpose,
+			UserID:  bytes.Clone(rec.Session.UserID),
+			Expires: rec.Session.Expires.UTC(),
+		},
+		AbsoluteExpires: rec.AbsoluteExpires.UTC(),
+	}
+}

@@ -1,14 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/stretchr/testify/require"
 
 	"github.com/egregors/passkey/v2"
 )
@@ -66,121 +59,32 @@ func TestExampleRegistrationLoginPrivateLogout(t *testing.T) {
 		RegistrationSessionStore: NewSessionStore[passkey.RegistrationSessionData](),
 		UserSessionStore:         NewSessionStore[passkey.UserSessionData](),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := exampleMux(pkey, users)
-	cookies := map[string]*http.Cookie{}
-	request := func(method, path string, body any, status int) *httptest.ResponseRecorder {
-		t.Helper()
-		var data []byte
-		if body != nil {
-			data, err = json.Marshal(body)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		r := httptest.NewRequest(method, origin+path, bytes.NewReader(data))
-		if method == http.MethodPost {
-			r.Header.Set("Origin", origin)
-			r.Header.Set("Content-Type", "application/json")
-		}
-		for _, cookie := range cookies {
-			r.AddCookie(cookie)
-		}
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		if w.Code != status {
-			t.Fatalf("%s %s: got %d: %s", method, path, w.Code, w.Body.String())
-		}
-		for _, cookie := range w.Result().Cookies() {
-			if cookie.MaxAge < 0 {
-				delete(cookies, cookie.Name)
-			} else {
-				cookies[cookie.Name] = cookie
-			}
-		}
-		return w
-	}
-	options := func(w *httptest.ResponseRecorder) (challenge, userID string) {
-		t.Helper()
-		var result struct {
-			PublicKey struct {
-				Challenge string
-				User      struct{ ID string }
-			}
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-			t.Fatal(err)
-		}
-		if result.PublicKey.Challenge == "" {
-			t.Fatal("missing challenge")
-		}
-		return result.PublicKey.Challenge, result.PublicKey.User.ID
-	}
-	encode := base64.RawURLEncoding.EncodeToString
-	marshal := func(v any) []byte {
-		t.Helper()
-		data, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	marshalCBOR := func(v any) []byte {
-		t.Helper()
-		data, err := cbor.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentialID := []byte("smoke-credential")
-	rpHash := sha256.Sum256([]byte("example.com"))
-	challenge, userID := options(request(http.MethodPost, "/api/passkey/registerBegin", map[string]string{"username": "alice"}, http.StatusOK))
-	clientData := marshal(map[string]string{"type": "webauthn.create", "challenge": challenge, "origin": origin})
-	authData := append([]byte{}, rpHash[:]...)
-	authData = append(authData, 0x45, 0, 0, 0, 0)
-	authData = append(authData, make([]byte, 16)...)
-	authData = binary.BigEndian.AppendUint16(authData, uint16(len(credentialID)))
-	authData = append(authData, credentialID...)
-	authData = append(authData, marshalCBOR(map[int]any{1: 1, 3: -8, -1: 6, -2: []byte(pub)})...)
-	attestation := marshalCBOR(map[string]any{"fmt": "none", "authData": authData, "attStmt": map[string]any{}})
-	request(http.MethodPost, "/api/passkey/registerFinish", map[string]any{
-		"id": encode(credentialID), "rawId": encode(credentialID), "type": "public-key",
-		"response": map[string]any{"clientDataJSON": encode(clientData), "attestationObject": encode(attestation), "transports": []string{"internal"}},
-	}, http.StatusOK)
-	request(http.MethodGet, "/private", nil, http.StatusSeeOther)
-	challenge, _ = options(request(http.MethodPost, "/api/passkey/loginBegin", map[string]string{"username": "alice"}, http.StatusOK))
-	clientData = marshal(map[string]string{"type": "webauthn.get", "challenge": challenge, "origin": origin})
-	authData = append([]byte{}, rpHash[:]...)
-	authData = append(authData, 0x05, 0, 0, 0, 1)
-	clientHash := sha256.Sum256(clientData)
-	signature := ed25519.Sign(priv, append(append([]byte{}, authData...), clientHash[:]...))
-	request(http.MethodPost, "/api/passkey/loginFinish", map[string]any{
-		"id": encode(credentialID), "rawId": encode(credentialID), "type": "public-key",
-		"response": map[string]string{"clientDataJSON": encode(clientData), "authenticatorData": encode(authData), "signature": encode(signature), "userHandle": userID},
-	}, http.StatusOK)
-	w := request(http.MethodGet, "/private", nil, http.StatusOK)
-	if !strings.Contains(w.Body.String(), "Hi, alice!") {
-		t.Fatal("private page did not resolve the registered user")
-	}
+	require.NoError(t, err)
+
+	client := newTestWebAuthnClient(t, exampleMux(pkey, users), origin, "example.com", []byte("smoke-credential"))
+	client.register("alice")
+	require.Equal(t, http.StatusSeeOther, client.do(http.MethodGet, "/private", nil, nil).Code)
+
+	session := client.login("alice", 1)
+	w := client.do(http.MethodGet, "/private", nil, []*http.Cookie{session})
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "Hi, alice!")
+
 	user, err := users.GetByName("alice")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	credentials := user.WebAuthnCredentials()
-	if len(credentials) != 1 || credentials[0].Authenticator.SignCount != 1 {
-		t.Fatalf("credential state: %+v", credentials)
-	}
+	require.Len(t, credentials, 1)
+	require.Equal(t, uint32(1), credentials[0].Authenticator.SignCount)
+
 	users.mu.Lock()
 	delete(users.users, "alice")
 	users.mu.Unlock()
-	request(http.MethodGet, "/private", nil, http.StatusUnauthorized)
-	request(http.MethodPost, "/logout", nil, http.StatusNoContent)
-	request(http.MethodGet, "/private", nil, http.StatusSeeOther)
+	require.Equal(t, http.StatusUnauthorized, client.do(http.MethodGet, "/private", nil, []*http.Cookie{session}).Code)
+
+	logout := client.do(http.MethodPost, "/logout", nil, []*http.Cookie{session})
+	require.Equal(t, http.StatusNoContent, logout.Code)
+	cookies := logout.Result().Cookies()
+	require.Len(t, cookies, 1)
+	require.Negative(t, cookies[0].MaxAge)
+	require.Equal(t, http.StatusSeeOther, client.do(http.MethodGet, "/private", nil, nil).Code)
 }

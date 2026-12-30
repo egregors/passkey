@@ -48,6 +48,12 @@ type UserSessionData struct {
 	Expires time.Time
 }
 
+// RenewableUserSessionData pairs an authenticated user session with its immutable absolute deadline.
+type RenewableUserSessionData struct {
+	Session         UserSessionData
+	AbsoluteExpires time.Time
+}
+
 type CookieSettings struct {
 	Path                      string
 	loginSessionName          string
@@ -66,15 +72,18 @@ type Passkey struct {
 
 	webAuthn deps.WebAuthnInterface
 
-	userStore                UserStore
-	loginSessionStore        SessionStore[webauthn.SessionData]
-	registrationSessionStore SessionStore[RegistrationSessionData]
-	userSessionStore         SessionStore[UserSessionData]
+	userStore                 UserStore
+	loginSessionStore         SessionStore[webauthn.SessionData]
+	registrationSessionStore  SessionStore[RegistrationSessionData]
+	userSessionStore          SessionStore[UserSessionData]
+	renewableUserSessionStore RenewableUserSessionStore
 
 	mux *http.ServeMux
 
-	log            Logger
-	cookieSettings CookieSettings
+	log                  Logger
+	cookieSettings       CookieSettings
+	renewal              userSessionRenewalSettings
+	userSessionMaxAgeRaw time.Duration
 }
 
 // New creates new Passkey instance
@@ -118,12 +127,15 @@ func (p *Passkey) must() error {
 			return fmt.Errorf("reserved cookie prefix requires secure cookies")
 		}
 	}
-	return mustNotNil(map[string]any{
+	if err := mustNotNil(map[string]any{
 		"userStore":                p.userStore,
 		"loginSessionStore":        p.loginSessionStore,
 		"registrationSessionStore": p.registrationSessionStore,
 		"userSessionStore":         p.userSessionStore,
-	})
+	}); err != nil {
+		return err
+	}
+	return p.validateRenewal()
 }
 
 func mustNotNil(nillable map[string]any) error {

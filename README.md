@@ -57,6 +57,7 @@ Implement [`UserStore`, `User`, and `SessionStore[T]`](ifaces.go). Passkey uses 
 - `UserStore.Create` atomically persists the account and initial credential, returning `ErrUserAlreadyExists` on conflicts. Lookups return `ErrUserNotFound` for missing users.
 - `UserStore.UpdateCredential` atomically updates a credential's authentication state (signature counters, clone warnings).
 - `SessionStore.Consume` must atomically retrieve and delete a challenge to prevent replay attacks.
+- To opt into bounded session renewal, have your `UserSessionStore` also implement [`RenewableUserSessionStore`](ifaces.go) (see `RenewableUserSessionStore` in [_example/storage.go](_example/storage.go)).
 - Registration creates new accounts only; users log in separately after registering.
 
 See [ifaces.go](ifaces.go) for detailed interface contracts and [_example/storage.go](_example/storage.go) for an in-memory reference implementation.
@@ -136,8 +137,46 @@ func privateHandler(w http.ResponseWriter, r *http.Request) {
 - You can provide a custom failure handler or use `passkey.RedirectUnauthorized(url.URL{Path: "/login"})`.
 - When provided, `onSuccess` runs before the protected handler.
 - The middleware validates the session; your application handlers remain responsible for verifying account status and application authorization.
+- `Auth` never extends a session deadline and does not mount a refresh route.
 
-### 4. Client-side integration
+### 4. Optional bounded session renewal
+
+Sessions use fixed expiration by default. To allow qualifying authenticated actions to extend a session up to an immutable hard deadline set at login, pass `WithUserSessionRenewal(window, absoluteLifetime)` and provide a `RenewableUserSessionStore`:
+
+```go
+pkey, err := passkey.New(
+	cfg, // cfg.UserSessionStore must implement passkey.RenewableUserSessionStore
+	passkey.WithUserSessionMaxAge(60*time.Minute),
+	passkey.WithUserSessionRenewal(30*time.Minute, 4*time.Hour),
+)
+```
+
+Call `pkey.RenewSession(w, r)` explicitly after the request passes `Auth`, application authorization, CSRF validation, and the action itself, and **before** writing any response status, headers, or body:
+
+```go
+func writeActionHandler(pkey *passkey.Passkey) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// 1. Check HTTP method, CSRF/Origin, and application authorization.
+		// 2. Execute the qualifying state-changing action.
+		// 3. Before writing headers or body, attempt bounded renewal:
+		if _, err := pkey.RenewSession(w, r); err != nil {
+			// Decide how to report/log renewal failure without leaking tokens or backend details:
+			// - passkey.ErrSessionRenewalDisabled: renewal option is not enabled
+			// - passkey.ErrInvalidSession: missing, mismatched, revoked, or expired session
+			// - passkey.ErrSessionRenewalFailed: backend error (already sanitized)
+			log.Printf("session renewal failed: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+```
+
+- Call `pkey.RenewSession(w, r)` after `Auth`, authorization, CSRF validation, and the qualifying action, and **before** writing any status, headers, or body. It returns `(true, nil)` only when an extension commits and the updated cookie is set; see [`(*Passkey).RenewSession`](renewal.go) for all return outcomes. Keep read-only routes (such as the example's `/private`) passive.
+- **Storage**: implement [`RenewableUserSessionStore`](ifaces.go) (see [_example/storage.go](_example/storage.go) for an in-memory reference adapter).
+- **Migration**: existing deployments keep fixed expiration by default. Enabling renewal fails closed on legacy records lacking `AbsoluteExpires`; affected users must sign in again.
+- **Security**: renewal reuses the opaque session token within the same privilege level. A copied bearer cookie shares the extension, and activity does not prove fresh user presence. Require fresh authentication at the absolute deadline; the server remains authoritative if a response is lost or races with logout.
+
+### 5. Client-side integration
 
 Connect any standard WebAuthn browser client:
 
@@ -170,7 +209,8 @@ Pass functional options to `passkey.New`:
 | `WithLogger(logger)` | Built-in logger | Provide a custom `passkey.Logger` |
 | `WithInsecureCookie()` | Disabled | Use unprefixed, non-Secure cookies for local HTTP development |
 | `WithSessionCookieNamePrefix(prefix)` | `"pk"` | Set base prefix for session cookies |
-| `WithUserSessionMaxAge(duration)` | 60 minutes | Set authenticated-session lifetime and cookie max age |
+| `WithUserSessionMaxAge(duration)` | 60 minutes | Set authenticated-session lifetime and cookie max age (must be >= 2s and <= `math.MaxInt32` seconds when renewal is enabled) |
+| `WithUserSessionRenewal(window, absoluteLifetime)` | Disabled | Enable opt-in bounded renewal via `RenewSession`; requires `1s <= window < userSessionMaxAge < absoluteLifetime` and a `RenewableUserSessionStore` |
 
 Production cookies default to `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Lax` cookies served over HTTPS.
 

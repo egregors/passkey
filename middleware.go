@@ -1,7 +1,9 @@
 package passkey
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,21 +21,42 @@ func (p *Passkey) Auth(userIDKey AuthUserIDKey, onSuccess, onFail http.HandlerFu
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sid, err := sessionCookie(r, p.cookieSettings.userSessionName)
-			if err != nil {
+			if err != nil || sid.Value == "" {
 				exec(onFail, w, r)
 
 				return
 			}
 
-			session, ok := p.userSessionStore.Get(sid.Value)
-			if !ok || session == nil || session.Purpose != userSessionPurpose ||
-				len(session.UserID) == 0 || !time.Now().Before(session.Expires) {
-				exec(onFail, w, r)
+			ctx := r.Context()
+			if p.renewal.enabled {
+				if p.renewableUserSessionStore == nil {
+					exec(onFail, w, r)
 
-				return
+					return
+				}
+				renewable, ok := p.renewableUserSessionStore.GetRenewable(sid.Value)
+				if !ok || renewable == nil || !isValidRenewableUserSession(*renewable, time.Now()) {
+					exec(onFail, w, r)
+
+					return
+				}
+				ctx = context.WithValue(ctx, userIDKey, bytes.Clone(renewable.Session.UserID))
+				ctx = context.WithValue(ctx, authSessionContextKey{}, authenticatedSession{
+					owner:     p,
+					tokenHash: sha256.Sum256([]byte(sid.Value)),
+					userIDKey: userIDKey,
+					snapshot:  cloneRenewableUserSession(*renewable),
+				})
+			} else {
+				session, ok := p.userSessionStore.Get(sid.Value)
+				if !ok || session == nil || !isValidUserSession(*session, time.Now()) {
+					exec(onFail, w, r)
+
+					return
+				}
+				ctx = context.WithValue(ctx, userIDKey, session.UserID)
 			}
 
-			ctx := context.WithValue(r.Context(), userIDKey, session.UserID)
 			r = r.WithContext(ctx)
 
 			exec(onSuccess, w, r)

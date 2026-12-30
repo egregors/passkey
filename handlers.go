@@ -328,20 +328,46 @@ func (p *Passkey) finishLogin(w http.ResponseWriter, r *http.Request) {
 	p.log.Debugf("credential updated")
 
 	p.log.Debugf("try to save user session")
-	t, err := p.userSessionStore.Create(UserSessionData{
-		Purpose: userSessionPurpose,
-		UserID:  session.UserID,
-		Expires: time.Now().Add(p.cookieSettings.userSessionMaxAge),
-	})
-	if err != nil {
-		err = fmt.Errorf("can't save user session: %w", err)
+	var t string
+	if p.renewal.enabled {
+		now := time.Now().UTC()
+		t, err = p.renewableUserSessionStore.CreateRenewable(RenewableUserSessionData{
+			Session: UserSessionData{
+				Purpose: userSessionPurpose,
+				UserID:  bytes.Clone(session.UserID),
+				Expires: now.Add(p.cookieSettings.userSessionMaxAge),
+			},
+			AbsoluteExpires: now.Add(p.renewal.absoluteLifetime),
+		})
+		if err != nil {
+			if errors.Is(err, ErrSessionStoreFull) {
+				err = fmt.Errorf("can't save user session: %w", ErrSessionStoreFull)
+			} else {
+				err = fmt.Errorf("can't save user session")
+			}
 
-		return
+			return
+		}
+	} else {
+		t, err = p.userSessionStore.Create(UserSessionData{
+			Purpose: userSessionPurpose,
+			UserID:  session.UserID,
+			Expires: time.Now().Add(p.cookieSettings.userSessionMaxAge),
+		})
+		if err != nil {
+			err = fmt.Errorf("can't save user session: %w", err)
+
+			return
+		}
 	}
 	p.log.Debugf("session saved")
 
 	p.log.Debugf("setting cookie")
-	p.setUserSessionCookie(w, t)
+	if p.renewal.enabled {
+		p.setSessionCookieSeconds(w, p.cookieSettings.userSessionName, t, cookieMaxAgeSeconds(p.cookieSettings.userSessionMaxAge))
+	} else {
+		p.setUserSessionCookie(w, t)
+	}
 
 	JSONResponse(w, "Login Success", http.StatusOK)
 
@@ -376,12 +402,16 @@ func (p *Passkey) setUserSessionCookie(w http.ResponseWriter, value string) {
 }
 
 func (p *Passkey) setSessionCookie(w http.ResponseWriter, name, value string, maxAge time.Duration) {
+	p.setSessionCookieSeconds(w, name, value, int(maxAge.Seconds()))
+}
+
+func (p *Passkey) setSessionCookieSeconds(w http.ResponseWriter, name, value string, maxAgeSeconds int) {
 	//nolint:gosec // G124 cannot infer the secure defaults behind cookieSettings.
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    value,
 		Path:     p.cookieSettings.Path,
-		MaxAge:   int(maxAge.Seconds()),
+		MaxAge:   maxAgeSeconds,
 		Secure:   p.cookieSettings.Secure,
 		HttpOnly: p.cookieSettings.HttpOnly,
 		SameSite: p.cookieSettings.SameSite,

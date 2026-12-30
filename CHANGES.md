@@ -1,6 +1,15 @@
 Changes
 =======
 
+#### Unreleased
+
+* Add opt-in bounded renewal for authenticated user sessions (`WithUserSessionRenewal`,
+  `(*Passkey).RenewSession`, `RenewableUserSessionData`, `RenewableUserSessionStore`,
+  `SessionRenewalResult`, and renewal sentinel errors).
+* Keep default fixed expiration and full source compatibility for existing
+  `SessionStore[UserSessionData]` implementations and `UserSessionData` literals.
+* Add an in-memory `RenewableUserSessionStore` reference adapter in `_example`.
+
 #### ver.: 2.0.1 (20.11.2026)
 
 * Go WebAuthn dependency update (v0.17.4 -> v0.18.2).
