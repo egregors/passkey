@@ -26,69 +26,154 @@ func TestAuthRejectsInvalidSessionRecords(t *testing.T) {
 		RotateAt:          now.Add(14 * time.Minute),
 		AbsoluteExpiresAt: now.Add(7 * time.Hour),
 	}
+	withSession := func(fn func(*UserSessionData)) func(*SessionAccessResult) {
+		return func(r *SessionAccessResult) { fn(&r.Session) }
+	}
 	for _, tt := range []struct {
 		name   string
 		mode   SessionAccessMode
-		result SessionAccessResult
+		mutate func(*SessionAccessResult)
 	}{
-		{"zero outcome", SessionAccessActive, SessionAccessResult{Session: valid}},
-		{"legacy v1 purpose", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.Purpose = "passkey:user-session:v1"; return s }()}},
-		{"wrong purpose", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.Purpose = "passkey:login:v1"; return s }()}},
-		{"unknown version", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.Purpose = "passkey:user-session:v3"; return s }()}},
-		{"missing purpose", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.Purpose = ""; return s }()}},
-		{"empty identity", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.UserID = nil; return s }()}},
-		{"missing created timestamp", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.CreatedAt = time.Time{}; return s }()}},
-		{"missing last active timestamp", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.LastActiveAt = time.Time{}; return s }()}},
-		{"missing idle timestamp", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.IdleExpiresAt = time.Time{}; return s }()}},
-		{"missing rotate timestamp", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.RotateAt = time.Time{}; return s }()}},
-		{"missing absolute timestamp", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.AbsoluteExpiresAt = time.Time{}; return s }()}},
-		{"idle exceeds absolute", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.IdleExpiresAt = s.AbsoluteExpiresAt.Add(time.Second); return s }()}},
-		{"rotate before created", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.RotateAt = s.CreatedAt.Add(-time.Second); return s }()}},
-		{"rotate exceeds absolute", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.RotateAt = s.AbsoluteExpiresAt.Add(time.Second); return s }()}},
-		{"expired idle", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.IdleExpiresAt = now.Add(-time.Second); return s }()}},
-		{"idle deadline reached", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.IdleExpiresAt = now; return s }()}},
-		{"expired absolute", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData {
-			s := valid
+		{name: "zero outcome", mutate: func(r *SessionAccessResult) { r.Outcome = 0 }},
+		{name: "legacy v1 purpose", mutate: withSession(func(s *UserSessionData) { s.Purpose = "passkey:user-session:v1" })},
+		{name: "wrong purpose", mutate: withSession(func(s *UserSessionData) { s.Purpose = "passkey:login:v1" })},
+		{name: "unknown version", mutate: withSession(func(s *UserSessionData) { s.Purpose = "passkey:user-session:v3" })},
+		{name: "missing purpose", mutate: withSession(func(s *UserSessionData) { s.Purpose = "" })},
+		{name: "empty identity", mutate: withSession(func(s *UserSessionData) { s.UserID = nil })},
+		{name: "missing created timestamp", mutate: withSession(func(s *UserSessionData) { s.CreatedAt = time.Time{} })},
+		{name: "missing last active timestamp", mutate: withSession(func(s *UserSessionData) { s.LastActiveAt = time.Time{} })},
+		{name: "missing idle timestamp", mutate: withSession(func(s *UserSessionData) { s.IdleExpiresAt = time.Time{} })},
+		{name: "missing rotate timestamp", mutate: withSession(func(s *UserSessionData) { s.RotateAt = time.Time{} })},
+		{name: "missing absolute timestamp", mutate: withSession(func(s *UserSessionData) { s.AbsoluteExpiresAt = time.Time{} })},
+		{name: "idle exceeds absolute", mutate: withSession(func(s *UserSessionData) { s.IdleExpiresAt = s.AbsoluteExpiresAt.Add(time.Second) })},
+		{name: "rotate before created", mutate: withSession(func(s *UserSessionData) { s.RotateAt = s.CreatedAt.Add(-time.Second) })},
+		{name: "rotate exceeds idle active", mutate: withSession(func(s *UserSessionData) { s.RotateAt = s.IdleExpiresAt.Add(time.Second) })},
+		{name: "rotate exceeds idle passive", mode: SessionAccessPassive, mutate: withSession(func(s *UserSessionData) { s.RotateAt = s.IdleExpiresAt.Add(time.Second) })},
+		{name: "rotate exceeds absolute", mutate: withSession(func(s *UserSessionData) { s.RotateAt = s.AbsoluteExpiresAt.Add(time.Second) })},
+		{name: "expired idle", mutate: withSession(func(s *UserSessionData) {
+			s.LastActiveAt = now.Add(-2 * time.Second)
+			s.IdleExpiresAt = now.Add(-time.Second)
+			s.RotateAt = s.IdleExpiresAt
+		})},
+		{name: "idle deadline reached", mutate: withSession(func(s *UserSessionData) {
+			s.IdleExpiresAt = now
+			s.RotateAt = s.IdleExpiresAt
+		})},
+		{name: "expired absolute", mutate: withSession(func(s *UserSessionData) {
+			s.LastActiveAt = now.Add(-2 * time.Second)
 			s.AbsoluteExpiresAt = now.Add(-time.Second)
 			s.IdleExpiresAt = s.AbsoluteExpiresAt
 			s.RotateAt = s.AbsoluteExpiresAt
-			return s
-		}()}},
-		{"overdue active current", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData { s := valid; s.LastActiveAt = now; s.RotateAt = now; return s }()}},
-		{"active current overdue at request start", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: func() UserSessionData {
-			s := valid
+		})},
+		{name: "overdue active current", mutate: withSession(func(s *UserSessionData) {
+			s.LastActiveAt = now
+			s.RotateAt = now
+		})},
+		{name: "active current overdue at request start", mutate: withSession(func(s *UserSessionData) {
 			s.LastActiveAt = now.Add(-2 * time.Second)
 			s.RotateAt = now.Add(-time.Second)
-			return s
-		}()}},
-		{"current with new token", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: valid, NewToken: "unexpected"}},
-		{"current with grace deadline", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessCurrent, Session: valid, GraceUntil: now.Add(time.Second)}},
-		{"rotated on passive route", SessionAccessPassive, SessionAccessResult{Outcome: SessionAccessRotated, Session: valid, NewToken: "next-token", GraceUntil: now.Add(time.Second)}},
-		{"rotated without new token", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: valid, GraceUntil: now.Add(time.Second)}},
-		{"rotated to same token", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: valid, NewToken: "token", GraceUntil: now.Add(time.Second)}},
-		{"rotated with invalid cookie token", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: valid, NewToken: "bad;token", GraceUntil: now.Add(time.Second)}},
-		{"rotated without grace deadline", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: valid, NewToken: "next-token"}},
-		{"rotated grace not after last active", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: valid, NewToken: "next-token", GraceUntil: valid.LastActiveAt}},
-		{"rotated grace exceeds policy", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: valid, NewToken: "next-token", GraceUntil: valid.LastActiveAt.Add(time.Minute)}},
-		{"rotated grace past rotateAt", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: func() UserSessionData { s := valid; s.RotateAt = s.LastActiveAt.Add(10 * time.Second); return s }(), NewToken: "next-token", GraceUntil: valid.LastActiveAt.Add(20 * time.Second)}},
-		{"rotated rotateAt exceeds policy", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: func() UserSessionData { s := valid; s.RotateAt = s.LastActiveAt.Add(20 * time.Minute); return s }(), NewToken: "next-token", GraceUntil: valid.LastActiveAt.Add(20 * time.Second)}},
-		{"rotated rotateAt past idle", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: func() UserSessionData { s := valid; s.IdleExpiresAt = s.LastActiveAt.Add(5 * time.Minute); return s }(), NewToken: "next-token", GraceUntil: valid.LastActiveAt.Add(20 * time.Second)}},
-		{"rotated grace past absolute", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessRotated, Session: valid, NewToken: "next-token", GraceUntil: valid.AbsoluteExpiresAt.Add(time.Second)}},
-		{"grace with new token", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessGrace, Session: valid, NewToken: "leaked", GraceUntil: now.Add(time.Second)}},
-		{"grace without deadline", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessGrace, Session: valid}},
-		{"grace deadline expired", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessGrace, Session: valid, GraceUntil: now}},
-		{"grace exceeds policy", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessGrace, Session: valid, GraceUntil: valid.LastActiveAt.Add(time.Minute)}},
-		{"grace past rotateAt", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessGrace, Session: func() UserSessionData { s := valid; s.RotateAt = now.Add(5 * time.Second); return s }(), GraceUntil: now.Add(10 * time.Second)}},
-		{"grace past absolute", SessionAccessActive, SessionAccessResult{Outcome: SessionAccessGrace, Session: valid, GraceUntil: valid.AbsoluteExpiresAt.Add(time.Second)}},
+		})},
+		{name: "current with new token", mutate: func(r *SessionAccessResult) { r.NewToken = "unexpected" }},
+		{name: "current with grace deadline", mutate: func(r *SessionAccessResult) { r.GraceUntil = now.Add(time.Second) }},
+		{name: "rotated on passive route", mode: SessionAccessPassive, mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.NewToken = "next-token"
+			r.GraceUntil = now.Add(time.Second)
+		}},
+		{name: "rotated without new token", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.GraceUntil = now.Add(time.Second)
+		}},
+		{name: "rotated to same token", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.NewToken = "token"
+			r.GraceUntil = now.Add(time.Second)
+		}},
+		{name: "rotated with invalid cookie token", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.NewToken = "bad;token"
+			r.GraceUntil = now.Add(time.Second)
+		}},
+		{name: "rotated without grace deadline", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.NewToken = "next-token"
+		}},
+		{name: "rotated grace not after last active", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.NewToken = "next-token"
+			r.GraceUntil = r.Session.LastActiveAt
+		}},
+		{name: "rotated grace exceeds policy", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.NewToken = "next-token"
+			r.GraceUntil = r.Session.LastActiveAt.Add(time.Minute)
+		}},
+		{name: "rotated grace past rotateAt", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.Session.RotateAt = r.Session.LastActiveAt.Add(10 * time.Second)
+			r.NewToken = "next-token"
+			r.GraceUntil = r.Session.LastActiveAt.Add(20 * time.Second)
+		}},
+		{name: "rotated rotateAt exceeds policy", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.Session.RotateAt = r.Session.LastActiveAt.Add(20 * time.Minute)
+			r.NewToken = "next-token"
+			r.GraceUntil = r.Session.LastActiveAt.Add(20 * time.Second)
+		}},
+		{name: "rotated rotateAt past idle", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.Session.IdleExpiresAt = r.Session.LastActiveAt.Add(5 * time.Minute)
+			r.NewToken = "next-token"
+			r.GraceUntil = r.Session.LastActiveAt.Add(20 * time.Second)
+		}},
+		{name: "rotated grace past absolute", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessRotated
+			r.NewToken = "next-token"
+			r.GraceUntil = r.Session.AbsoluteExpiresAt.Add(time.Second)
+		}},
+		{name: "grace with new token", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessGrace
+			r.NewToken = "leaked"
+			r.GraceUntil = now.Add(time.Second)
+		}},
+		{name: "grace without deadline", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessGrace
+		}},
+		{name: "grace deadline expired", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessGrace
+			r.GraceUntil = now
+		}},
+		{name: "grace exceeds policy", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessGrace
+			r.GraceUntil = r.Session.LastActiveAt.Add(time.Minute)
+		}},
+		{name: "grace past rotateAt", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessGrace
+			r.Session.RotateAt = now.Add(5 * time.Second)
+			r.GraceUntil = now.Add(10 * time.Second)
+		}},
+		{name: "grace past absolute", mutate: func(r *SessionAccessResult) {
+			r.Outcome = SessionAccessGrace
+			r.GraceUntil = r.Session.AbsoluteExpiresAt.Add(time.Second)
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			mode := tt.mode
+			if mode == 0 {
+				mode = SessionAccessActive
+			}
+			result := SessionAccessResult{
+				Outcome: SessionAccessCurrent,
+				Session: cloneSessionData(valid),
+			}
+			tt.mutate(&result)
 			store := NewMockUserSessionStore(t)
-			store.On("Access", "token", tt.mode, DefaultSessionPolicy()).Return(tt.result, true, nil).Once()
+			store.On("Access", "token", mode, DefaultSessionPolicy()).Return(result, true, nil).Once()
 			p := &Passkey{userSessionStore: store, sessionPolicy: DefaultSessionPolicy()}
 			p.setupCookieSettings()
 			succeeded, reached := false, false
 			mw := p.Auth
-			if tt.mode == SessionAccessPassive {
+			if mode == SessionAccessPassive {
 				mw = p.AuthPassive
 			}
 			handler := mw("user", func(http.ResponseWriter, *http.Request) {

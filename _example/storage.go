@@ -221,10 +221,7 @@ func (s *UserSessionStore) Create(data passkey.UserSessionData) (string, error) 
 	now := time.Now()
 	s.reclaimExpiredLocked(now)
 
-	// Passive evaluation validates purpose, identity, timestamps, and liveness;
-	// DefaultSessionPolicy only satisfies the policy-order check in passive mode.
-	eval, ok := passkey.EvaluateSessionAccess(data, now, passkey.SessionAccessPassive, passkey.DefaultSessionPolicy(), true, time.Time{})
-	if !ok {
+	if err := data.Validate(now); err != nil {
 		return "", errors.New("invalid or expired user session")
 	}
 	if len(s.sessions) >= sessionStoreCapacity {
@@ -237,7 +234,7 @@ func (s *UserSessionStore) Create(data passkey.UserSessionData) (string, error) 
 	}
 	rec := &logicalUserSession{
 		currentToken: token,
-		data:         eval.Session,
+		data:         cloneUserSession(data),
 	}
 	s.sessions[rec] = struct{}{}
 	s.tokens[token] = rec
@@ -248,8 +245,7 @@ func (s *UserSessionStore) Access(token string, mode passkey.SessionAccessMode, 
 	if mode != passkey.SessionAccessPassive && mode != passkey.SessionAccessActive {
 		return passkey.SessionAccessResult{}, false, errors.New("invalid session access mode")
 	}
-	if policy.GracePeriod <= 0 || policy.GracePeriod >= policy.RotationInterval ||
-		policy.RotationInterval >= policy.IdleTimeout || policy.IdleTimeout >= policy.AbsoluteTimeout {
+	if err := policy.ValidateOrder(); err != nil {
 		return passkey.SessionAccessResult{}, false, errors.New("invalid session policy")
 	}
 	if token == "" {

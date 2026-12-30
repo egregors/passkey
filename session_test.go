@@ -246,6 +246,55 @@ func TestEvaluateSessionAccessBoundaries(t *testing.T) {
 		_, err = NewUserSession(nil, now, policy)
 		require.Error(t, err)
 	})
+
+	t.Run("inconsistent RotateAt after IdleExpiresAt rejected and policy shrink rotates early", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			s, err := NewUserSession([]byte("alice"), start, policy)
+			require.NoError(t, err)
+
+			// IdleExpiresAt < RotateAt < AbsoluteExpiresAt is rejected for active, passive, and grace.
+			bad := cloneSessionData(s)
+			bad.IdleExpiresAt = start.Add(10 * time.Minute)
+			bad.RotateAt = start.Add(15 * time.Minute)
+			require.Error(t, bad.Validate(start))
+			_, ok := EvaluateSessionAccess(bad, start, SessionAccessActive, policy, true, time.Time{})
+			assert.False(t, ok)
+			_, ok = EvaluateSessionAccess(bad, start, SessionAccessPassive, policy, true, time.Time{})
+			assert.False(t, ok)
+			_, ok = EvaluateSessionAccess(bad, start, SessionAccessPassive, policy, false, start.Add(10*time.Second))
+			assert.False(t, ok)
+
+			// Equality at the absolute cap remains valid.
+			capped := cloneSessionData(s)
+			capped.LastActiveAt = capped.AbsoluteExpiresAt.Add(-time.Minute)
+			capped.IdleExpiresAt = capped.AbsoluteExpiresAt
+			capped.RotateAt = capped.AbsoluteExpiresAt
+			require.NoError(t, capped.Validate(capped.LastActiveAt))
+
+			// Lowering IdleTimeout across a restart triggers early rotation on active access
+			// while passive access leaves the record unchanged.
+			shrunk := SessionPolicy{
+				GracePeriod:      10 * time.Second,
+				RotationInterval: 5 * time.Minute,
+				IdleTimeout:      10 * time.Minute,
+				AbsoluteTimeout:  8 * time.Hour,
+			}
+			at := start.Add(2 * time.Minute)
+			passiveEval, ok := EvaluateSessionAccess(s, at, SessionAccessPassive, shrunk, true, time.Time{})
+			require.True(t, ok)
+			assert.Equal(t, SessionAccessCurrent, passiveEval.Outcome)
+			assert.Equal(t, s.RotateAt, passiveEval.Session.RotateAt)
+			assert.Equal(t, s.IdleExpiresAt, passiveEval.Session.IdleExpiresAt)
+
+			activeEval, ok := EvaluateSessionAccess(s, at, SessionAccessActive, shrunk, true, time.Time{})
+			require.True(t, ok)
+			assert.Equal(t, SessionAccessRotated, activeEval.Outcome)
+			assert.Equal(t, at.Add(shrunk.IdleTimeout), activeEval.Session.IdleExpiresAt)
+			assert.Equal(t, at.Add(shrunk.RotationInterval), activeEval.Session.RotateAt)
+			require.NoError(t, activeEval.Session.Validate(at))
+		})
+	})
 }
 
 func TestEndToEndLoginRotationPassiveAndLogout(t *testing.T) {

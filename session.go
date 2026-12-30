@@ -121,9 +121,71 @@ func NewUserSession(userID []byte, now time.Time, policy SessionPolicy) (UserSes
 	}, nil
 }
 
+// ValidateOrder verifies that all policy durations are positive and strictly ordered:
+// GracePeriod < RotationInterval < IdleTimeout < AbsoluteTimeout.
+// It does not check time-dependent Unix-nanosecond representability; New and NewUserSession do.
+// Error messages are diagnostic only and are not part of the API contract.
+func (p SessionPolicy) ValidateOrder() error {
+	if p.GracePeriod <= 0 {
+		return errors.New("session grace period must be positive")
+	}
+	if p.RotationInterval <= 0 {
+		return errors.New("session rotation interval must be positive")
+	}
+	if p.IdleTimeout <= 0 {
+		return errors.New("session idle timeout must be positive")
+	}
+	if p.AbsoluteTimeout <= 0 {
+		return errors.New("session absolute timeout must be positive")
+	}
+	if p.GracePeriod >= p.RotationInterval {
+		return errors.New("session grace period must be less than rotation interval")
+	}
+	if p.RotationInterval >= p.IdleTimeout {
+		return errors.New("session rotation interval must be less than idle timeout")
+	}
+	if p.IdleTimeout >= p.AbsoluteTimeout {
+		return errors.New("session idle timeout must be less than absolute timeout")
+	}
+	return nil
+}
+
+// Validate verifies that s has the expected purpose, nonempty UserID, consistent nonzero
+// timestamps (including RotateAt <= IdleExpiresAt <= AbsoluteExpiresAt), and has not reached
+// either expiry deadline at now. Error messages are diagnostic only and are not contractual.
+func (s UserSessionData) Validate(now time.Time) error {
+	if s.Purpose != userSessionPurpose {
+		return errors.New("invalid session purpose")
+	}
+	if len(s.UserID) == 0 {
+		return errors.New("empty user ID")
+	}
+	if s.CreatedAt.IsZero() || s.LastActiveAt.IsZero() ||
+		s.IdleExpiresAt.IsZero() || s.RotateAt.IsZero() || s.AbsoluteExpiresAt.IsZero() {
+		return errors.New("missing session timestamp")
+	}
+	if s.CreatedAt.After(s.LastActiveAt) || s.LastActiveAt.After(now) {
+		return errors.New("inconsistent session activity timestamp")
+	}
+	if !s.LastActiveAt.Before(s.IdleExpiresAt) || s.IdleExpiresAt.After(s.AbsoluteExpiresAt) {
+		return errors.New("inconsistent session expiry timestamp")
+	}
+	if s.RotateAt.Before(s.CreatedAt) || s.RotateAt.After(s.IdleExpiresAt) {
+		return errors.New("inconsistent session rotation timestamp")
+	}
+	// Expiry wins at equality, even if rotation is also due.
+	if !now.Before(s.IdleExpiresAt) || !now.Before(s.AbsoluteExpiresAt) {
+		return errors.New("session expired")
+	}
+	return nil
+}
+
 // EvaluateSessionAccess validates session against now, mode, and policy and computes the
 // next state for a current-token access. Adapters should obtain now and invoke this helper
 // inside the atomic operation that serializes access, rotation, and revocation per logical session.
+//
+// If a policy change lowers IdleTimeout such that the stored RotateAt would exceed the new
+// IdleExpiresAt, an active current-token access rotates immediately to keep deadlines consistent.
 //
 // When isCurrent is false, graceUntil is the stored grace deadline for the previous token;
 // grace accesses return SessionAccessGrace without mutating Session or extending graceUntil.
@@ -140,10 +202,10 @@ func EvaluateSessionAccess(
 	if mode != SessionAccessPassive && mode != SessionAccessActive {
 		return SessionEvaluation{}, false
 	}
-	if err := validatePolicyOrder(policy); err != nil {
+	if err := policy.ValidateOrder(); err != nil {
 		return SessionEvaluation{}, false
 	}
-	if err := validateSessionRecord(session, now); err != nil {
+	if err := session.Validate(now); err != nil {
 		return SessionEvaluation{}, false
 	}
 
@@ -173,7 +235,7 @@ func EvaluateSessionAccess(
 	next.LastActiveAt = now
 	next.IdleExpiresAt = addCapped(now, policy.IdleTimeout, session.AbsoluteExpiresAt)
 
-	if !now.Before(session.RotateAt) {
+	if !now.Before(session.RotateAt) || session.RotateAt.After(next.IdleExpiresAt) {
 		next.RotateAt = addCapped(now, policy.RotationInterval, session.AbsoluteExpiresAt)
 		return SessionEvaluation{
 			Outcome:    SessionAccessRotated,
@@ -188,33 +250,8 @@ func EvaluateSessionAccess(
 	}, true
 }
 
-func validatePolicyOrder(policy SessionPolicy) error {
-	if policy.GracePeriod <= 0 {
-		return errors.New("session grace period must be positive")
-	}
-	if policy.RotationInterval <= 0 {
-		return errors.New("session rotation interval must be positive")
-	}
-	if policy.IdleTimeout <= 0 {
-		return errors.New("session idle timeout must be positive")
-	}
-	if policy.AbsoluteTimeout <= 0 {
-		return errors.New("session absolute timeout must be positive")
-	}
-	if policy.GracePeriod >= policy.RotationInterval {
-		return errors.New("session grace period must be less than rotation interval")
-	}
-	if policy.RotationInterval >= policy.IdleTimeout {
-		return errors.New("session rotation interval must be less than idle timeout")
-	}
-	if policy.IdleTimeout >= policy.AbsoluteTimeout {
-		return errors.New("session idle timeout must be less than absolute timeout")
-	}
-	return nil
-}
-
 func validateSessionPolicy(policy SessionPolicy, now time.Time) error {
-	if err := validatePolicyOrder(policy); err != nil {
+	if err := policy.ValidateOrder(); err != nil {
 		return err
 	}
 	if now.IsZero() || now.After(maxUnixNanoTime) {
@@ -227,38 +264,11 @@ func validateSessionPolicy(policy SessionPolicy, now time.Time) error {
 	return nil
 }
 
-func validateSessionRecord(s UserSessionData, now time.Time) error {
-	if s.Purpose != userSessionPurpose {
-		return errors.New("invalid session purpose")
-	}
-	if len(s.UserID) == 0 {
-		return errors.New("empty user ID")
-	}
-	if s.CreatedAt.IsZero() || s.LastActiveAt.IsZero() ||
-		s.IdleExpiresAt.IsZero() || s.RotateAt.IsZero() || s.AbsoluteExpiresAt.IsZero() {
-		return errors.New("missing session timestamp")
-	}
-	if s.CreatedAt.After(s.LastActiveAt) || s.LastActiveAt.After(now) {
-		return errors.New("inconsistent session activity timestamp")
-	}
-	if !s.LastActiveAt.Before(s.IdleExpiresAt) || s.IdleExpiresAt.After(s.AbsoluteExpiresAt) {
-		return errors.New("inconsistent session expiry timestamp")
-	}
-	if s.RotateAt.Before(s.CreatedAt) || s.RotateAt.After(s.AbsoluteExpiresAt) {
-		return errors.New("inconsistent session rotation timestamp")
-	}
-	// Expiry wins at equality, even if rotation is also due.
-	if !now.Before(s.IdleExpiresAt) || !now.Before(s.AbsoluteExpiresAt) {
-		return errors.New("session expired")
-	}
-	return nil
-}
-
 func (p *Passkey) validateAccessResult(token string, mode SessionAccessMode, result SessionAccessResult, requestStart, now time.Time) bool {
 	if mode != SessionAccessPassive && mode != SessionAccessActive {
 		return false
 	}
-	if err := validateSessionRecord(result.Session, now); err != nil {
+	if err := result.Session.Validate(now); err != nil {
 		return false
 	}
 	s := result.Session
@@ -288,9 +298,7 @@ func (p *Passkey) validateAccessResult(token string, mode SessionAccessMode, res
 			result.GraceUntil.After(s.LastActiveAt) &&
 			!result.GraceUntil.After(s.RotateAt) &&
 			!result.GraceUntil.After(maxGrace) &&
-			!s.RotateAt.After(maxRotate) &&
-			!s.RotateAt.After(s.IdleExpiresAt) &&
-			!s.IdleExpiresAt.After(s.AbsoluteExpiresAt)
+			!s.RotateAt.After(maxRotate)
 	case SessionAccessGrace:
 		if result.NewToken != "" {
 			return false
