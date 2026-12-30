@@ -38,7 +38,7 @@ Actual versions:
 Requires Go 1.26 or newer.
 
 ```bash
-go get github.com/egregors/passkey
+go get github.com/egregors/passkey/v3
 ```
 
 ## Usage
@@ -74,7 +74,7 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
-	"github.com/egregors/passkey/v2"
+	"github.com/egregors/passkey/v3"
 )
 
 func main() {

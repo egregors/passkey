@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/egregors/passkey/v2"
+	"github.com/egregors/passkey/v3"
 )
 
 func TestSessionStoreExpiration(t *testing.T) {
