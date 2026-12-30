@@ -1,6 +1,7 @@
 package passkey
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -113,7 +114,7 @@ func TestWithInsecureCookie(t *testing.T) {
 			UserStore:                NewMockUserStore(t),
 			LoginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
 			RegistrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-			UserSessionStore:         NewMockSessionStore[UserSessionData](t),
+			UserSessionStore:         NewMockUserSessionStore(t),
 		},
 	)
 	require.NoError(t, err)
@@ -130,7 +131,7 @@ func TestWithInsecureCookie(t *testing.T) {
 			UserStore:                NewMockUserStore(t),
 			LoginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
 			RegistrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-			UserSessionStore:         NewMockSessionStore[UserSessionData](t),
+			UserSessionStore:         NewMockUserSessionStore(t),
 		},
 		WithInsecureCookie(),
 	)
@@ -179,7 +180,7 @@ func TestWithSessionCookieNamePrefix(t *testing.T) {
 					UserStore:                NewMockUserStore(t),
 					LoginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
 					RegistrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-					UserSessionStore:         NewMockSessionStore[UserSessionData](t),
+					UserSessionStore:         NewMockUserSessionStore(t),
 				},
 				WithSessionCookieNamePrefix(tt.prefix),
 			)
@@ -195,46 +196,104 @@ func TestWithSessionCookieNamePrefix(t *testing.T) {
 	}
 }
 
-func TestWithUserSessionMaxAge(t *testing.T) {
-	tests := []struct {
-		name       string
-		maxAge     time.Duration
-		wantMaxAge time.Duration
-	}{
-		{
-			name:       "0",
-			maxAge:     0,
-			wantMaxAge: defaultUserSessionMaxAge,
-		},
-		{
-			name:       "invalid",
-			maxAge:     -1,
-			wantMaxAge: defaultUserSessionMaxAge,
-		},
-		{
-			name:       "valid",
-			maxAge:     42 * time.Minute,
-			wantMaxAge: 42 * time.Minute,
-		},
+func TestSessionPolicyOptions(t *testing.T) {
+	newCfg := func(t *testing.T) Config {
+		t.Helper()
+		return Config{
+			WebauthnConfig: &webauthn.Config{
+				RPDisplayName: "Passkey Example",
+				RPID:          "localhost",
+				RPOrigins:     []string{"localhost:8080"},
+			},
+			UserStore:                NewMockUserStore(t),
+			LoginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
+			RegistrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
+			UserSessionStore:         NewMockUserSessionStore(t),
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p, err := New(
-				Config{
-					WebauthnConfig: &webauthn.Config{
-						RPDisplayName: "Passkey Example",
-						RPID:          "localhost",
-						RPOrigins:     []string{"localhost:8080"},
-					},
-					UserStore:                NewMockUserStore(t),
-					LoginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
-					RegistrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-					UserSessionStore:         NewMockSessionStore[UserSessionData](t),
-				},
-				WithUserSessionMaxAge(tt.maxAge),
-			)
+
+	t.Run("defaults", func(t *testing.T) {
+		p, err := New(newCfg(t))
+		require.NoError(t, err)
+		assert.Equal(t, SessionPolicy{
+			IdleTimeout:      30 * time.Minute,
+			RotationInterval: 15 * time.Minute,
+			AbsoluteTimeout:  8 * time.Hour,
+			GracePeriod:      30 * time.Second,
+		}, p.sessionPolicy)
+	})
+
+	t.Run("valid regardless of option order", func(t *testing.T) {
+		want := SessionPolicy{
+			GracePeriod:      5 * time.Second,
+			RotationInterval: time.Minute,
+			IdleTimeout:      5 * time.Minute,
+			AbsoluteTimeout:  time.Hour,
+		}
+		for _, opts := range [][]Option{
+			{
+				WithSessionGracePeriod(want.GracePeriod),
+				WithSessionRotationInterval(want.RotationInterval),
+				WithSessionIdleTimeout(want.IdleTimeout),
+				WithSessionAbsoluteTimeout(want.AbsoluteTimeout),
+			},
+			{
+				WithSessionAbsoluteTimeout(want.AbsoluteTimeout),
+				WithSessionIdleTimeout(want.IdleTimeout),
+				WithSessionRotationInterval(want.RotationInterval),
+				WithSessionGracePeriod(want.GracePeriod),
+			},
+			{
+				WithSessionIdleTimeout(want.IdleTimeout),
+				WithSessionGracePeriod(want.GracePeriod),
+				WithSessionAbsoluteTimeout(want.AbsoluteTimeout),
+				WithSessionRotationInterval(want.RotationInterval),
+			},
+		} {
+			p, err := New(newCfg(t), opts...)
 			require.NoError(t, err)
-			assert.Equalf(t, tt.wantMaxAge, p.cookieSettings.userSessionMaxAge, "WithUserSessionMaxAge(%v)", tt.maxAge)
+			assert.Equal(t, want, p.sessionPolicy)
+		}
+	})
+
+	for _, tt := range []struct {
+		name string
+		opts []Option
+	}{
+		{"nil option", []Option{nil}},
+		{"zero grace", []Option{WithSessionGracePeriod(0)}},
+		{"negative grace", []Option{WithSessionGracePeriod(-time.Second)}},
+		{"zero rotation", []Option{WithSessionRotationInterval(0)}},
+		{"negative rotation", []Option{WithSessionRotationInterval(-time.Minute)}},
+		{"zero idle", []Option{WithSessionIdleTimeout(0)}},
+		{"negative idle", []Option{WithSessionIdleTimeout(-time.Minute)}},
+		{"zero absolute", []Option{WithSessionAbsoluteTimeout(0)}},
+		{"negative absolute", []Option{WithSessionAbsoluteTimeout(-time.Hour)}},
+		{"grace equals rotation", []Option{WithSessionGracePeriod(15 * time.Minute)}},
+		{"grace exceeds rotation", []Option{WithSessionGracePeriod(16 * time.Minute)}},
+		{"rotation equals idle", []Option{WithSessionRotationInterval(30 * time.Minute)}},
+		{"rotation exceeds idle", []Option{WithSessionRotationInterval(31 * time.Minute)}},
+		{"idle equals absolute", []Option{WithSessionIdleTimeout(8 * time.Hour)}},
+		{"idle exceeds absolute", []Option{WithSessionIdleTimeout(9 * time.Hour)}},
+		{"unrepresentable max duration", []Option{WithSessionAbsoluteTimeout(time.Duration(math.MaxInt64))}},
+		{"duplicate valid idle", []Option{WithSessionIdleTimeout(20 * time.Minute), WithSessionIdleTimeout(25 * time.Minute)}},
+		{"invalid then valid idle", []Option{WithSessionIdleTimeout(0), WithSessionIdleTimeout(25 * time.Minute)}},
+		{"valid then invalid idle", []Option{WithSessionIdleTimeout(25 * time.Minute), WithSessionIdleTimeout(-time.Minute)}},
+		{"duplicate grace", []Option{WithSessionGracePeriod(10 * time.Second), WithSessionGracePeriod(10 * time.Second)}},
+		{"duplicate rotation", []Option{WithSessionRotationInterval(10 * time.Minute), WithSessionRotationInterval(10 * time.Minute)}},
+		{"duplicate absolute", []Option{WithSessionAbsoluteTimeout(4 * time.Hour), WithSessionAbsoluteTimeout(4 * time.Hour)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := New(newCfg(t), tt.opts...)
+			require.Error(t, err)
 		})
 	}
+
+	t.Run("typed nil user session store rejected", func(t *testing.T) {
+		var nilStore *MockUserSessionStore
+		cfg := newCfg(t)
+		cfg.UserSessionStore = nilStore
+		_, err := New(cfg)
+		require.Error(t, err)
+	})
 }

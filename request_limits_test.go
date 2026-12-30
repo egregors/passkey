@@ -38,7 +38,7 @@ func TestMountedRoutesRejectOversizedBodies(t *testing.T) {
 						userStore:                NewMockUserStore(t),
 						loginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
 						registrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-						userSessionStore:         NewMockSessionStore[UserSessionData](t),
+						userSessionStore:         NewMockUserSessionStore(t),
 					}
 					p.setupRoutes()
 					mux := http.NewServeMux()

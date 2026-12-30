@@ -13,6 +13,7 @@ packages:
       User:
       UserStore:
       SessionStore:
+      UserSessionStore:
       WebAuthnInterface:
   github.com/egregors/passkey/v3/deps:
     interfaces:

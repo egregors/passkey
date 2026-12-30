@@ -1,6 +1,23 @@
 Changes
 =======
 
+#### ver.: 3.0.0 (unreleased)
+
+* Move Go module path to `github.com/egregors/passkey/v3`.
+* Enable idle expiry (30m), mandatory bearer ID rotation (15m), absolute timeout (8h),
+  and previous-ID grace period (30s) by default in `New`.
+* Add `AuthPassive` middleware for polling and background fetches, sharing one implementation with `Auth`.
+* Replace `SessionStore[UserSessionData]` with purpose-specific `UserSessionStore` (`Create`, `Access`, `Revoke`)
+  and add `NewUserSession` and `EvaluateSessionAccess` helpers.
+* Replace `WithUserSessionMaxAge` with `WithSessionIdleTimeout`, `WithSessionRotationInterval`,
+  `WithSessionAbsoluteTimeout`, and `WithSessionGracePeriod`; validate order, positivity, uniqueness, and representability.
+* Emit authenticated cookies as browser-session cookies (without `MaxAge`/`Expires`) with `Cache-Control: no-store`
+  only on login and rotation, with explicit deletion on logout.
+* Bump authenticated-session purpose to `passkey:user-session:v2`; existing v2 sessions require a fresh login.
+* Reject typed-nil stores, nil options, malformed/empty cookies, and invalid tokens; return 500 on session-store errors
+  without callbacks, redirects, or leaked diagnostics.
+* Update the example store and add a passive `/session/status` route.
+
 #### ver.: 2.0.1 (20.11.2026)
 
 * Go WebAuthn dependency update (v0.17.4 -> v0.18.2).

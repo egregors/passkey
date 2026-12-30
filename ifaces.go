@@ -42,10 +42,10 @@ type UserStore interface {
 	GetByName(username string) (User, error)
 }
 
-// SessionStore is a storage for session data.
+// SessionStore is a storage for WebAuthn ceremony session data.
 // Stores must use distinct key namespaces for each session type and application/tenant scope.
 // Create must return a unique, cryptographically random token with at least 128 bits of entropy.
-// Serialization must preserve all fields, including Purpose; adapters must not synthesize missing fields.
+// Serialization must preserve all fields; adapters must not synthesize missing fields.
 // Consume must atomically retrieve and delete the session identified by token to prevent replay.
 // Get and Consume return (nil, false) for missing or expired records.
 // Login and registration handlers consume ceremony sessions before verification, including failed attempts.
@@ -56,4 +56,41 @@ type SessionStore[T any] interface {
 	Delete(token string)
 	Get(token string) (*T, bool)
 	Consume(token string) (*T, bool)
+}
+
+// UserSessionStore stores logical authenticated user sessions and bounded previous-ID aliases.
+//
+// Implementations must isolate authenticated sessions in their own key namespace and application/tenant
+// scope, separate from ceremony stores. Create and Access rotation must generate unique, cryptographically
+// random bearer tokens with at least 128 bits of entropy, collision-checked against all live current and
+// grace tokens, and must clone UserID slices on both write and read.
+//
+// Create, Access, and Revoke must serialize per logical session and obtain fresh time.Now() inside the
+// atomic operation. Do not implement rotation as separate Get/Delete/Create calls, allow partial updates,
+// permit stale writes, or resurrect revoked sessions. Adapters should delegate state validation and
+// deadline transitions to EvaluateSessionAccess.
+//
+// Count logical sessions (not grace aliases) toward capacity limits so rotation succeeds at full capacity.
+// Bound retained previous-ID aliases to at most one per logical session (never chain aliases), and
+// reclaim expired sessions and expired aliases without requiring a background worker.
+//
+// A previous ID is valid only while now < GraceUntil and the logical session is live. It must never touch
+// idle expiry, extend grace, rotate, receive the successor token, or emit cookies, even in active mode.
+// Bound GraceUntil by the remaining session lifetime. A copied current ID could win rotation, a copied
+// previous ID remains usable during grace, and rotation does not establish fresh user presence.
+// If a rotation response is lost, the previous ID expires at GraceUntil and the user must sign in again.
+//
+// Revoke must be idempotent and return nil for missing, already revoked, or expired tokens. Revoking
+// either the current ID or a still-valid previous ID must atomically remove the entire logical session and
+// all its aliases. An expired previous ID must never revoke the current logical session.
+//
+// Return ErrSessionStoreFull from Create when logical-session capacity is exhausted. Never include secrets
+// or session tokens in returned errors.
+//
+// See https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#session-expiration
+// and https://pages.nist.gov/800-63-4/sp800-63b/session/.
+type UserSessionStore interface {
+	Create(data UserSessionData) (string, error)
+	Access(token string, mode SessionAccessMode, policy SessionPolicy) (SessionAccessResult, bool, error)
+	Revoke(token string) error
 }

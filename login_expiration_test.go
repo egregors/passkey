@@ -39,7 +39,7 @@ func TestBeginLoginServerExpiration(t *testing.T) {
 				},
 				UserStore: users, LoginSessionStore: sessions,
 				RegistrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-				UserSessionStore:         NewMockSessionStore[UserSessionData](t),
+				UserSessionStore:         NewMockUserSessionStore(t),
 			})
 			require.NoError(t, err)
 			before := time.Now()

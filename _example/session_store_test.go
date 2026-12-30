@@ -24,9 +24,6 @@ func TestSessionStoreExpiration(t *testing.T) {
 	t.Run("registration", func(t *testing.T) {
 		checkSessionExpiration(t, passkey.RegistrationSessionData{Expires: future}, passkey.RegistrationSessionData{Expires: past})
 	})
-	t.Run("user", func(t *testing.T) {
-		checkSessionExpiration(t, passkey.UserSessionData{Expires: future}, passkey.UserSessionData{Expires: past})
-	})
 }
 
 func checkSessionExpiration[T any](t *testing.T, valid, expired T) {
@@ -108,7 +105,7 @@ func TestCookieLessBeginRequestsAreBounded(t *testing.T) {
 			p, err := passkey.New(passkey.Config{
 				WebauthnConfig: &webauthn.Config{RPID: "example.com", RPDisplayName: "test", RPOrigins: []string{"https://example.com"}},
 				UserStore:      users, LoginSessionStore: login, RegistrationSessionStore: registration,
-				UserSessionStore: NewSessionStore[passkey.UserSessionData](),
+				UserSessionStore: NewUserSessionStore(),
 			})
 			require.NoError(t, err)
 			mux := http.NewServeMux()

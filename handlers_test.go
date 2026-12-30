@@ -261,7 +261,7 @@ func TestPasskey_beginRegistration(t *testing.T) {
 					UserStore:                tt.userStore(),
 					LoginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
 					RegistrationSessionStore: tt.registrationSessionStore(),
-					UserSessionStore:         NewMockSessionStore[UserSessionData](t),
+					UserSessionStore:         NewMockUserSessionStore(t),
 				},
 			)
 			require.NoError(t, err)
@@ -545,7 +545,7 @@ func TestPasskey_finishRegistration(t *testing.T) {
 					UserStore:                tt.userStore(),
 					LoginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
 					RegistrationSessionStore: tt.registrationSessionStore(),
-					UserSessionStore:         NewMockSessionStore[UserSessionData](t),
+					UserSessionStore:         NewMockUserSessionStore(t),
 				},
 			)
 			require.NoError(t, err)
@@ -751,7 +751,7 @@ func TestPasskey_beginLogin(t *testing.T) {
 					UserStore:                tt.userStore(),
 					LoginSessionStore:        tt.loginSessionStore(),
 					RegistrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-					UserSessionStore:         NewMockSessionStore[UserSessionData](t),
+					UserSessionStore:         NewMockUserSessionStore(t),
 				},
 			)
 			require.NoError(t, err)
@@ -804,7 +804,7 @@ func TestPasskey_finishLogin(t *testing.T) {
 		r                 func() *http.Request
 		userStore         func() UserStore
 		loginSessionStore func() SessionStore[webauthn.SessionData]
-		userSessionStore  func() SessionStore[UserSessionData]
+		userSessionStore  func() UserSessionStore
 		webAuthn          func() deps.WebAuthnInterface
 		wantStatus        int
 		checkResp         func(body []byte)
@@ -843,8 +843,8 @@ func TestPasskey_finishLogin(t *testing.T) {
 
 				return aStore
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				uStore := NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				uStore := NewMockUserSessionStore(t)
 				uStore.EXPECT().
 					Create(mock.AnythingOfType("UserSessionData")).
 					Times(1).
@@ -879,8 +879,8 @@ func TestPasskey_finishLogin(t *testing.T) {
 			loginSessionStore: func() SessionStore[webauthn.SessionData] {
 				return NewMockSessionStore[webauthn.SessionData](t)
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				return NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				return NewMockUserSessionStore(t)
 			},
 			webAuthn: func() deps.WebAuthnInterface {
 				return deps.NewMockWebAuthnInterface(t)
@@ -914,8 +914,8 @@ func TestPasskey_finishLogin(t *testing.T) {
 
 				return aStore
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				return NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				return NewMockUserSessionStore(t)
 			},
 			webAuthn: func() deps.WebAuthnInterface {
 				return deps.NewMockWebAuthnInterface(t)
@@ -955,8 +955,8 @@ func TestPasskey_finishLogin(t *testing.T) {
 
 				return aStore
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				return NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				return NewMockUserSessionStore(t)
 			},
 			webAuthn: func() deps.WebAuthnInterface {
 				return deps.NewMockWebAuthnInterface(t)
@@ -996,8 +996,8 @@ func TestPasskey_finishLogin(t *testing.T) {
 
 				return aStore
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				return NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				return NewMockUserSessionStore(t)
 			},
 			webAuthn: func() deps.WebAuthnInterface {
 				wa := deps.NewMockWebAuthnInterface(t)
@@ -1047,8 +1047,8 @@ func TestPasskey_finishLogin(t *testing.T) {
 
 				return aStore
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				return NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				return NewMockUserSessionStore(t)
 			},
 			webAuthn: func() deps.WebAuthnInterface {
 				wa := deps.NewMockWebAuthnInterface(t)
@@ -1098,8 +1098,8 @@ func TestPasskey_finishLogin(t *testing.T) {
 
 				return aStore
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				uStore := NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				uStore := NewMockUserSessionStore(t)
 				uStore.EXPECT().
 					Create(mock.AnythingOfType("UserSessionData")).
 					Times(1).
@@ -1162,7 +1162,7 @@ func TestPasskey_Logout(t *testing.T) {
 		name             string
 		w                *httptest.ResponseRecorder
 		r                func() *http.Request
-		userSessionStore func() SessionStore[UserSessionData]
+		userSessionStore func() UserSessionStore
 		checkCookie      func(cookies []*http.Cookie)
 	}{
 		{
@@ -1177,11 +1177,12 @@ func TestPasskey_Logout(t *testing.T) {
 
 				return req
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				uStore := NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				uStore := NewMockUserSessionStore(t)
 				uStore.EXPECT().
-					Delete("user-session-token-1234").
-					Times(1)
+					Revoke("user-session-token-1234").
+					Times(1).
+					Return(nil)
 				return uStore
 			},
 			checkCookie: func(cookies []*http.Cookie) {
@@ -1198,8 +1199,8 @@ func TestPasskey_Logout(t *testing.T) {
 			r: func() *http.Request {
 				return httptest.NewRequest(http.MethodPost, "/logout", http.NoBody)
 			},
-			userSessionStore: func() SessionStore[UserSessionData] {
-				return NewMockSessionStore[UserSessionData](t)
+			userSessionStore: func() UserSessionStore {
+				return NewMockUserSessionStore(t)
 			},
 			checkCookie: func(cookies []*http.Cookie) {
 				assert.Empty(t, cookies)
