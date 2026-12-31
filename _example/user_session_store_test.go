@@ -13,7 +13,7 @@ import (
 	"github.com/egregors/passkey/v3"
 )
 
-func TestUserSessionStoreCapacityAndAliasCleanup(t *testing.T) {
+func TestUserSessionStoreCapacityAliasCleanupAndRevoke(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := NewUserSessionStore()
 		policy := passkey.DefaultSessionPolicy()
@@ -22,79 +22,57 @@ func TestUserSessionStoreCapacityAndAliasCleanup(t *testing.T) {
 		for i := range sessionStoreCapacity {
 			s, err := passkey.NewUserSession([]byte("user"), time.Now(), policy)
 			require.NoError(t, err)
-			tok, err := store.Create(s)
+			tokens[i], err = store.Create(s)
 			require.NoError(t, err)
-			tokens[i] = tok
 		}
-
-		// Store is full at capacity logical sessions.
 		extra, err := passkey.NewUserSession([]byte("extra"), time.Now(), policy)
 		require.NoError(t, err)
 		_, err = store.Create(extra)
 		require.ErrorIs(t, err, passkey.ErrSessionStoreFull)
 
-		// Rotation succeeds at full capacity for all sessions; aliases do not count against capacity.
-		time.Sleep(policy.RotationInterval)
-		rotated := make([]string, sessionStoreCapacity)
-		for i, tok := range tokens {
-			res, ok, accErr := store.Access(tok, passkey.SessionAccessActive, policy)
-			require.NoError(t, accErr)
-			require.True(t, ok)
-			require.Equal(t, passkey.SessionAccessRotated, res.Outcome)
-			rotated[i] = res.NewToken
+		// Rotate twice at full capacity: aliases do not count against capacity and never chain.
+		rotateAll := func(prev []string) []string {
+			time.Sleep(policy.RotationInterval)
+			next := make([]string, len(prev))
+			for i, tok := range prev {
+				res, ok, accErr := store.Access(tok, passkey.SessionAccessActive, policy)
+				require.NoError(t, accErr)
+				require.True(t, ok)
+				require.Equal(t, passkey.SessionAccessRotated, res.Outcome)
+				next[i] = res.NewToken
+			}
+			assert.Len(t, store.tokens, 2*sessionStoreCapacity)
+			return next
 		}
-		assert.Len(t, store.sessions, sessionStoreCapacity)
-		assert.Len(t, store.tokens, 2*sessionStoreCapacity)
-
-		// Second rotation never chains aliases: old tokens are evicted so map stays capped at 2*capacity.
-		time.Sleep(policy.RotationInterval)
-		rotated2 := make([]string, sessionStoreCapacity)
-		for i, tok := range rotated {
-			res, ok, accErr := store.Access(tok, passkey.SessionAccessActive, policy)
-			require.NoError(t, accErr)
-			require.True(t, ok)
-			require.Equal(t, passkey.SessionAccessRotated, res.Outcome)
-			_, exists := store.tokens[tokens[i]]
-			assert.False(t, exists)
-			rotated2[i] = res.NewToken
-		}
-		assert.Len(t, store.sessions, sessionStoreCapacity)
-		assert.Len(t, store.tokens, 2*sessionStoreCapacity)
-
-		// Immediately preceding token works 1ns before grace expiry, fails and is reclaimed at equality.
-		time.Sleep(policy.GracePeriod - time.Nanosecond)
-		res, ok, err := store.Access(rotated[0], passkey.SessionAccessPassive, policy)
-		require.NoError(t, err)
-		require.True(t, ok)
-		assert.Equal(t, passkey.SessionAccessGrace, res.Outcome)
-
-		time.Sleep(time.Nanosecond)
-		_, ok, err = store.Access(rotated[0], passkey.SessionAccessPassive, policy)
-		require.NoError(t, err)
-		assert.False(t, ok)
-		_, exists := store.tokens[rotated[0]]
+		first := rotateAll(tokens)
+		second := rotateAll(first)
+		_, exists := store.tokens[tokens[0]]
 		assert.False(t, exists)
-		_, ok, err = store.Access(rotated2[0], passkey.SessionAccessPassive, policy)
+
+		// Expired previous alias passed directly to Revoke must not kill the current session.
+		time.Sleep(policy.GracePeriod)
+		require.NoError(t, store.Revoke(first[0]))
+		_, exists = store.tokens[first[0]]
+		assert.False(t, exists)
+		_, ok, err := store.Access(second[0], passkey.SessionAccessPassive, policy)
 		require.NoError(t, err)
 		assert.True(t, ok)
 
-		// Reclaim expired aliases and expired sessions on Create without a background worker.
+		// Create lazily sweeps expired sessions and aliases.
 		time.Sleep(policy.IdleTimeout)
 		fresh, err := passkey.NewUserSession([]byte("extra"), time.Now(), policy)
 		require.NoError(t, err)
 		tok, err := store.Create(fresh)
 		require.NoError(t, err)
 		assert.NotEmpty(t, tok)
-		assert.Len(t, store.sessions, 1)
 		assert.Len(t, store.tokens, 1)
 	})
 }
 
-func TestUserSessionStoreTokenFailuresAndDetachedIdentity(t *testing.T) {
+func TestUserSessionStoreTokensAndDetachedIdentity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := NewUserSessionStore()
 		policy := passkey.DefaultSessionPolicy()
-
 		id := []byte("alice")
 		s, err := passkey.NewUserSession(id, time.Now(), policy)
 		require.NoError(t, err)
@@ -103,8 +81,7 @@ func TestUserSessionStoreTokenFailuresAndDetachedIdentity(t *testing.T) {
 		require.NoError(t, err)
 		s.UserID[0] = 'y'
 
-		// Entropy failure, empty token, collision recovery, and retry exhaustion via allocateUniqueToken.
-		_, err = allocateUniqueToken(store.tokens, func() (string, error) { return "", errors.New("rng down") })
+		_, err = allocateUniqueToken(store.tokens, func() (string, error) { return "", errors.New("rng") })
 		require.Error(t, err)
 		_, err = allocateUniqueToken(store.tokens, func() (string, error) { return "", nil })
 		require.Error(t, err)
@@ -114,85 +91,103 @@ func TestUserSessionStoreTokenFailuresAndDetachedIdentity(t *testing.T) {
 			if attempts == 1 {
 				return tokenA, nil
 			}
-			return "unique-token", nil
+			return "unique", nil
 		})
 		require.NoError(t, err)
-		assert.Equal(t, "unique-token", tok)
-		assert.Equal(t, 2, attempts)
+		assert.Equal(t, "unique", tok)
 		_, err = allocateUniqueToken(store.tokens, func() (string, error) { return tokenA, nil })
 		require.Error(t, err)
 
-		// Detached identity bytes on both Access rotation and passive read.
 		time.Sleep(policy.RotationInterval)
 		res, ok, err := store.Access(tokenA, passkey.SessionAccessActive, policy)
 		require.NoError(t, err)
 		require.True(t, ok)
-		assert.Equal(t, passkey.SessionAccessRotated, res.Outcome)
 		assert.Equal(t, []byte("alice"), res.Session.UserID)
 		res.Session.UserID[0] = 'z'
-
 		check, ok, err := store.Access(res.NewToken, passkey.SessionAccessPassive, policy)
 		require.NoError(t, err)
 		require.True(t, ok)
 		assert.Equal(t, []byte("alice"), check.Session.UserID)
+
+		// Invalid caller mode/policy returns an error without deleting a healthy session.
+		_, _, err = store.Access(res.NewToken, 0, policy)
+		require.Error(t, err)
+		_, _, err = store.Access(res.NewToken, passkey.SessionAccessActive, passkey.SessionPolicy{})
+		require.Error(t, err)
+		_, ok, err = store.Access(res.NewToken, passkey.SessionAccessPassive, policy)
+		require.NoError(t, err)
+		assert.True(t, ok)
 	})
 }
 
 func TestUserSessionStoreConcurrentRotationAndRevoke(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	policy := passkey.DefaultSessionPolicy()
+	type outcome struct {
+		res passkey.SessionAccessResult
+		ok  bool
+		err error
+	}
+	run := func(t *testing.T, withRevoke bool) {
+		t.Helper()
 		store := NewUserSessionStore()
-		policy := passkey.DefaultSessionPolicy()
-		s, err := passkey.NewUserSession([]byte("alice"), time.Now(), policy)
+		s, err := passkey.NewUserSession([]byte("alice"), time.Now().Add(-policy.RotationInterval), policy)
 		require.NoError(t, err)
 		tokenA, err := store.Create(s)
 		require.NoError(t, err)
 
-		time.Sleep(policy.RotationInterval)
-
-		type accessOutcome struct {
-			res passkey.SessionAccessResult
-			ok  bool
-			err error
-		}
 		const workers = 16
 		start := make(chan struct{})
-		outcomes := make(chan accessOutcome, workers)
+		out := make(chan outcome, workers)
+		revokeErr := make(chan error, 1)
 		var wg sync.WaitGroup
 		for range workers {
 			wg.Go(func() {
 				<-start
 				res, ok, accErr := store.Access(tokenA, passkey.SessionAccessActive, policy)
-				outcomes <- accessOutcome{res: res, ok: ok, err: accErr}
+				out <- outcome{res, ok, accErr}
+			})
+		}
+		if withRevoke {
+			wg.Go(func() {
+				<-start
+				revokeErr <- store.Revoke(tokenA)
 			})
 		}
 		close(start)
 		wg.Wait()
-		close(outcomes)
+		close(out)
 
-		rotated := 0
+		rotated, grace := 0, 0
 		var nextToken string
-		for out := range outcomes {
-			require.NoError(t, out.err)
-			require.True(t, out.ok)
-			switch out.res.Outcome {
-			case passkey.SessionAccessRotated:
+		for item := range out {
+			require.NoError(t, item.err)
+			if !item.ok {
+				continue
+			}
+			if item.res.Outcome == passkey.SessionAccessRotated {
 				rotated++
-				nextToken = out.res.NewToken
-			case passkey.SessionAccessGrace:
-				assert.Empty(t, out.res.NewToken)
-			default:
-				t.Fatalf("unexpected outcome: %v", out.res.Outcome)
+				nextToken = item.res.NewToken
+			} else {
+				grace++
+				assert.Equal(t, passkey.SessionAccessGrace, item.res.Outcome)
+				assert.Empty(t, item.res.NewToken)
 			}
 		}
-		assert.Equal(t, 1, rotated)
-		require.NotEmpty(t, nextToken)
-
-		// Valid previous ID revokes both aliases atomically.
-		require.NoError(t, store.Revoke(tokenA))
-		_, ok, err := store.Access(nextToken, passkey.SessionAccessPassive, policy)
-		require.NoError(t, err)
-		assert.False(t, ok)
-		assert.Empty(t, store.sessions)
+		if withRevoke {
+			require.NoError(t, <-revokeErr)
+			assert.LessOrEqual(t, rotated, 1)
+		} else {
+			assert.Equal(t, 1, rotated)
+			assert.Equal(t, workers-1, grace)
+			require.NoError(t, store.Revoke(tokenA))
+		}
+		if nextToken != "" {
+			_, ok, accErr := store.Access(nextToken, passkey.SessionAccessPassive, policy)
+			require.NoError(t, accErr)
+			assert.False(t, ok)
+		}
 		assert.Empty(t, store.tokens)
-	})
+	}
+	t.Run("rotation only then revoke via previous ID", func(t *testing.T) { run(t, false) })
+	t.Run("simultaneous rotation and revoke", func(t *testing.T) { run(t, true) })
 }

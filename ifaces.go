@@ -58,35 +58,24 @@ type SessionStore[T any] interface {
 	Consume(token string) (*T, bool)
 }
 
-// UserSessionStore stores logical authenticated user sessions and bounded previous-ID aliases.
+// UserSessionStore stores logical authenticated sessions and at most one previous-ID grace alias each.
 //
-// Implementations must isolate authenticated sessions in their own key namespace and application/tenant
-// scope, separate from ceremony stores. Create and Access rotation must generate unique, cryptographically
-// random bearer tokens with at least 128 bits of entropy, collision-checked against all live current and
-// grace tokens, and must clone UserID slices on both write and read.
+// Isolate sessions from ceremony stores and other tenants. Generate unique cryptographic tokens
+// (>=128 bits entropy), collision-checked against all live current and grace tokens, and clone UserID
+// on write and read. Serialize Create, Access, and Revoke per logical session using fresh time.Now()
+// inside the atomic operation and delegate transitions to EvaluateSessionAccess (no Get/Delete/Create
+// rotation, partial updates, stale writes, or resurrection).
 //
-// Create, Access, and Revoke must serialize per logical session and obtain fresh time.Now() inside the
-// atomic operation. Do not implement rotation as separate Get/Delete/Create calls, allow partial updates,
-// permit stale writes, or resurrect revoked sessions. Adapters should delegate state validation and
-// deadline transitions to EvaluateSessionAccess.
+// Count logical sessions (not grace aliases) toward capacity, return ErrSessionStoreFull when full,
+// never chain aliases, and reclaim expired sessions and aliases lazily without background workers.
+// Previous IDs are valid only while now < GraceUntil and must never renew, rotate, extend grace, or
+// disclose the successor token. Access returns (zero, false, nil) for missing, invalid, or expired
+// records; non-nil errors are reserved for backend/entropy failures. Revoke must be idempotent,
+// return nil for missing or already-revoked tokens, delete the entire logical session for a current
+// or still-valid previous ID, and ignore expired previous IDs. Never include secrets or tokens in errors.
 //
-// Count logical sessions (not grace aliases) toward capacity limits so rotation succeeds at full capacity.
-// Bound retained previous-ID aliases to at most one per logical session (never chain aliases), and
-// reclaim expired sessions and expired aliases without requiring a background worker.
-//
-// A previous ID is valid only while now < GraceUntil and the logical session is live. It must never touch
-// idle expiry, extend grace, rotate, receive the successor token, or emit cookies, even in active mode.
-// Bound GraceUntil by the remaining session lifetime. A copied current ID could win rotation, a copied
-// previous ID remains usable during grace, and rotation does not establish fresh user presence.
-// If a rotation response is lost, the previous ID expires at GraceUntil and the user must sign in again.
-//
-// Revoke must be idempotent and return nil for missing, already revoked, or expired tokens. Revoking
-// either the current ID or a still-valid previous ID must atomically remove the entire logical session and
-// all its aliases. An expired previous ID must never revoke the current logical session.
-//
-// Return ErrSessionStoreFull from Create when logical-session capacity is exhausted. Never include secrets
-// or session tokens in returned errors.
-//
+// Tradeoff: a copied current ID can win rotation, a copied previous ID works during grace, rotation
+// does not prove fresh user presence, and a lost rotation response requires signing in again after grace.
 // See https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#session-expiration
 // and https://pages.nist.gov/800-63-4/sp800-63b/session/.
 type UserSessionStore interface {

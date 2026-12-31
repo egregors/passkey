@@ -200,18 +200,13 @@ type logicalUserSession struct {
 }
 
 // UserSessionStore is an in-memory reference implementation of passkey.UserSessionStore.
-// A single mutex serializes creation, access, rotation, grace checks, and revocation.
 type UserSessionStore struct {
-	mu       sync.Mutex
-	sessions map[*logicalUserSession]struct{}
-	tokens   map[string]*logicalUserSession
+	mu     sync.Mutex
+	tokens map[string]*logicalUserSession
 }
 
 func NewUserSessionStore() *UserSessionStore {
-	return &UserSessionStore{
-		sessions: make(map[*logicalUserSession]struct{}),
-		tokens:   make(map[string]*logicalUserSession),
-	}
+	return &UserSessionStore{tokens: make(map[string]*logicalUserSession)}
 }
 
 func (s *UserSessionStore) Create(data passkey.UserSessionData) (string, error) {
@@ -219,25 +214,32 @@ func (s *UserSessionStore) Create(data passkey.UserSessionData) (string, error) 
 	defer s.mu.Unlock()
 
 	now := time.Now()
-	s.reclaimExpiredLocked(now)
-
+	live := 0
+	for token, rec := range s.tokens {
+		if token != rec.currentToken {
+			continue
+		}
+		if !now.Before(rec.data.IdleExpiresAt) || !now.Before(rec.data.AbsoluteExpiresAt) {
+			s.deleteSession(rec)
+			continue
+		}
+		if rec.prevToken != "" && !now.Before(rec.graceUntil) {
+			s.clearPrevToken(rec)
+		}
+		live++
+	}
 	if err := data.Validate(now); err != nil {
 		return "", errors.New("invalid or expired user session")
 	}
-	if len(s.sessions) >= sessionStoreCapacity {
+	if live >= sessionStoreCapacity {
 		return "", passkey.ErrSessionStoreFull
 	}
 
-	token, err := s.uniqueTokenLocked()
+	token, err := allocateUniqueToken(s.tokens, genSessionID)
 	if err != nil {
 		return "", err
 	}
-	rec := &logicalUserSession{
-		currentToken: token,
-		data:         cloneUserSession(data),
-	}
-	s.sessions[rec] = struct{}{}
-	s.tokens[token] = rec
+	s.tokens[token] = &logicalUserSession{currentToken: token, data: cloneUserSession(data)}
 	return token, nil
 }
 
@@ -260,126 +262,81 @@ func (s *UserSessionStore) Access(token string, mode passkey.SessionAccessMode, 
 	if !ok {
 		return passkey.SessionAccessResult{}, false, nil
 	}
-
-	s.reclaimPrevTokenLocked(rec, now)
+	if rec.prevToken != "" && !now.Before(rec.graceUntil) {
+		s.clearPrevToken(rec)
+	}
 	isCurrent := token == rec.currentToken
 	if !isCurrent && token != rec.prevToken {
 		return passkey.SessionAccessResult{}, false, nil
 	}
 
-	eval, valid := passkey.EvaluateSessionAccess(rec.data, now, mode, policy, isCurrent, rec.graceUntil)
+	res, valid := passkey.EvaluateSessionAccess(rec.data, now, mode, policy, isCurrent, rec.graceUntil)
 	if !valid {
 		if isCurrent || !now.Before(rec.data.IdleExpiresAt) || !now.Before(rec.data.AbsoluteExpiresAt) {
-			s.deleteSessionLocked(rec)
+			s.deleteSession(rec)
 		} else {
-			s.clearPrevTokenLocked(rec)
+			s.clearPrevToken(rec)
 		}
 		return passkey.SessionAccessResult{}, false, nil
 	}
 
-	if eval.Outcome == passkey.SessionAccessRotated {
-		newToken, err := s.uniqueTokenLocked()
+	switch res.Outcome {
+	case passkey.SessionAccessRotated:
+		newToken, err := allocateUniqueToken(s.tokens, genSessionID)
 		if err != nil {
 			return passkey.SessionAccessResult{}, false, errors.New("can't generate session token")
 		}
-		// Never chain aliases: discard any prior grace token before demoting current.
-		s.clearPrevTokenLocked(rec)
-		rec.prevToken = rec.currentToken
-		rec.graceUntil = eval.GraceUntil
-		rec.currentToken = newToken
-		rec.data = eval.Session
+		s.clearPrevToken(rec)
+		rec.prevToken, rec.graceUntil, rec.currentToken = rec.currentToken, res.GraceUntil, newToken
+		rec.data = cloneUserSession(res.Session)
 		s.tokens[newToken] = rec
-		return passkey.SessionAccessResult{
-			Outcome:    passkey.SessionAccessRotated,
-			Session:    cloneUserSession(rec.data),
-			NewToken:   newToken,
-			GraceUntil: eval.GraceUntil,
-		}, true, nil
-	}
-
-	if eval.Outcome == passkey.SessionAccessCurrent {
+		res.NewToken = newToken
+	case passkey.SessionAccessCurrent:
 		if mode == passkey.SessionAccessActive {
-			rec.data = eval.Session
+			rec.data = cloneUserSession(res.Session)
 		}
-		return passkey.SessionAccessResult{
-			Outcome: passkey.SessionAccessCurrent,
-			Session: cloneUserSession(rec.data),
-		}, true, nil
 	}
-
-	return passkey.SessionAccessResult{
-		Outcome:    passkey.SessionAccessGrace,
-		Session:    cloneUserSession(rec.data),
-		GraceUntil: rec.graceUntil,
-	}, true, nil
+	return res, true, nil
 }
 
 func (s *UserSessionStore) Revoke(token string) error {
 	if token == "" {
 		return nil
 	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	now := time.Now()
 	rec, ok := s.tokens[token]
 	if !ok {
 		return nil
 	}
-
-	s.reclaimPrevTokenLocked(rec, now)
-	if token != rec.currentToken && token != rec.prevToken {
-		// An expired previous alias must never revoke the live current session.
-		return nil
+	if rec.prevToken != "" && !time.Now().Before(rec.graceUntil) {
+		s.clearPrevToken(rec)
+		if token != rec.currentToken {
+			return nil
+		}
 	}
-
-	s.deleteSessionLocked(rec)
+	s.deleteSession(rec)
 	return nil
 }
 
-func (s *UserSessionStore) reclaimExpiredLocked(now time.Time) {
-	for rec := range s.sessions {
-		if !now.Before(rec.data.IdleExpiresAt) || !now.Before(rec.data.AbsoluteExpiresAt) {
-			s.deleteSessionLocked(rec)
-			continue
-		}
-		s.reclaimPrevTokenLocked(rec, now)
-	}
-}
-
-func (s *UserSessionStore) reclaimPrevTokenLocked(rec *logicalUserSession, now time.Time) {
-	if rec.prevToken != "" && (rec.graceUntil.IsZero() || !now.Before(rec.graceUntil)) {
-		s.clearPrevTokenLocked(rec)
-	}
-}
-
-func (s *UserSessionStore) clearPrevTokenLocked(rec *logicalUserSession) {
+func (s *UserSessionStore) clearPrevToken(rec *logicalUserSession) {
 	if rec.prevToken != "" {
 		delete(s.tokens, rec.prevToken)
-		rec.prevToken = ""
-		rec.graceUntil = time.Time{}
+		rec.prevToken, rec.graceUntil = "", time.Time{}
 	}
 }
 
-func (s *UserSessionStore) deleteSessionLocked(rec *logicalUserSession) {
-	s.clearPrevTokenLocked(rec)
+func (s *UserSessionStore) deleteSession(rec *logicalUserSession) {
+	s.clearPrevToken(rec)
 	delete(s.tokens, rec.currentToken)
-	delete(s.sessions, rec)
-}
-
-func (s *UserSessionStore) uniqueTokenLocked() (string, error) {
-	return allocateUniqueToken(s.tokens, genSessionID)
 }
 
 func allocateUniqueToken(tokens map[string]*logicalUserSession, gen func() (string, error)) (string, error) {
 	for range maxTokenGenerationAttempts {
 		token, err := gen()
-		if err != nil {
-			return "", err
-		}
-		if token == "" {
-			return "", errors.New("empty session token")
+		if err != nil || token == "" {
+			return "", errors.New("can't generate session token")
 		}
 		if _, exists := tokens[token]; !exists {
 			return token, nil

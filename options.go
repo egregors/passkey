@@ -35,51 +35,28 @@ func WithSessionCookieNamePrefix(prefix string) Option {
 	}
 }
 
-// WithSessionIdleTimeout sets how long an authenticated session may remain inactive.
-// Defaults to 30 minutes. It must satisfy grace < rotation < idle < absolute.
+// WithSessionIdleTimeout sets how long an authenticated session may remain inactive (default 30m).
 func WithSessionIdleTimeout(d time.Duration) Option {
-	return setSessionPolicyField(policyFieldIdle, "session idle timeout", d, func(p *SessionPolicy, v time.Duration) {
-		p.IdleTimeout = v
-	})
+	return func(p *Passkey) { p.setSessionDuration(&p.sessionPolicy.IdleTimeout, "session idle timeout", d) }
 }
 
-// WithSessionRotationInterval sets how often active current-token requests rotate the session ID.
-// Defaults to 15 minutes. It must satisfy grace < rotation < idle < absolute.
+// WithSessionRotationInterval sets how often active current-token requests rotate the session ID (default 15m).
 func WithSessionRotationInterval(d time.Duration) Option {
-	return setSessionPolicyField(policyFieldRotation, "session rotation interval", d, func(p *SessionPolicy, v time.Duration) {
-		p.RotationInterval = v
-	})
-}
-
-// WithSessionAbsoluteTimeout sets the hard lifetime of an authenticated session from login.
-// Defaults to 8 hours. It must satisfy grace < rotation < idle < absolute.
-func WithSessionAbsoluteTimeout(d time.Duration) Option {
-	return setSessionPolicyField(policyFieldAbsolute, "session absolute timeout", d, func(p *SessionPolicy, v time.Duration) {
-		p.AbsoluteTimeout = v
-	})
-}
-
-// WithSessionGracePeriod sets how long the immediately preceding session ID remains valid after rotation.
-// Defaults to 30 seconds. It must satisfy grace < rotation < idle < absolute.
-func WithSessionGracePeriod(d time.Duration) Option {
-	return setSessionPolicyField(policyFieldGrace, "session grace period", d, func(p *SessionPolicy, v time.Duration) {
-		p.GracePeriod = v
-	})
-}
-
-func setSessionPolicyField(field policyField, name string, d time.Duration, assign func(*SessionPolicy, time.Duration)) Option {
 	return func(p *Passkey) {
-		if p.setPolicyFields&field != 0 {
-			p.recordOptionError(fmt.Errorf("%s specified more than once", name))
-			return
-		}
-		p.setPolicyFields |= field
-		if d <= 0 {
-			p.recordOptionError(fmt.Errorf("%s must be positive", name))
-			return
-		}
-		assign(&p.sessionPolicy, d)
+		p.setSessionDuration(&p.sessionPolicy.RotationInterval, "session rotation interval", d)
 	}
+}
+
+// WithSessionAbsoluteTimeout sets the hard session lifetime from login (default 8h).
+func WithSessionAbsoluteTimeout(d time.Duration) Option {
+	return func(p *Passkey) {
+		p.setSessionDuration(&p.sessionPolicy.AbsoluteTimeout, "session absolute timeout", d)
+	}
+}
+
+// WithSessionGracePeriod sets how long the immediately preceding session ID stays valid after rotation (default 30s).
+func WithSessionGracePeriod(d time.Duration) Option {
+	return func(p *Passkey) { p.setSessionDuration(&p.sessionPolicy.GracePeriod, "session grace period", d) }
 }
 
 func camelCaseConcat(ws ...string) string {

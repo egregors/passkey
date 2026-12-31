@@ -17,7 +17,7 @@
 
 - **WebAuthn Ceremonies**: Handlers for passkey registration and login flows.
 - **Session Management**: Isolated, bounded session stores for registration, login, and authenticated user sessions.
-- **Authentication Middleware**: Active (`Auth`) and passive (`AuthPassive`) HTTP middleware with default idle expiry, mandatory session ID rotation, and bounded grace windows.
+- **Authentication Middleware**: Active (`Auth`) and passive (`AuthPassive`) middleware with default idle expiry, mandatory rotation, and grace windows.
 - **Pluggable Storage**: Interfaces for account persistence and session caching.
 
 > [!NOTE]
@@ -134,10 +134,10 @@ func privateHandler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-- `Auth` records activity at middleware entry (including reads; later handler errors do not undo activity), extends idle expiry capped at the absolute deadline, and rotates the bearer ID when due. Put request rejection checks such as CSRF ahead of `Auth` where feasible.
-- `AuthPassive` validates the same session, identity, and deadlines without updating timestamps, rotating the bearer ID, or emitting cookies. Never let a client header or query parameter choose between `Auth` and `AuthPassive`.
-- Authenticated cookies are browser-session cookies governed by server-side deadlines. They are emitted with `Cache-Control: no-store` only on login and successful rotation (before `onSuccess` or the protected handler runs); downstream handlers must preserve `Cache-Control: no-store`. Logout explicitly deletes the cookie.
-- A previous ID stays valid during its grace period for concurrent requests without renewing, rotating, or emitting cookies. If a rotation response is lost, the old ID expires at grace expiry and the user must sign in again. Tradeoff: only a copied current ID can win rotation, a copied previous ID remains usable during grace, and rotation does not prove fresh user presence.
+- `Auth` records activity at entry (even on reads or later handler errors), extends idle expiry up to the absolute deadline, and rotates when due. Put checks like CSRF ahead of `Auth` where feasible.
+- `AuthPassive` validates the same session and deadlines without renewing, rotating, or emitting cookies. Never select `Auth` vs `AuthPassive` from client headers or query parameters.
+- Authenticated cookies are browser-session cookies emitted with `Cache-Control: no-store` only on login and rotation; downstream handlers must preserve `no-store`. Logout explicitly deletes the cookie.
+- A lost rotation response requires signing in again after grace expires. Tradeoff: only a copied current ID can win rotation, a copied previous ID remains usable during grace, and rotation does not prove fresh user presence.
 - When `onFail` is `nil`, unauthenticated requests return `401 Unauthorized`; storage errors return `500` without callbacks or redirects.
 - You can provide a custom failure handler or use `passkey.RedirectUnauthorized(url.URL{Path: "/login"})`.
 - When provided, `onSuccess` runs before the protected handler.

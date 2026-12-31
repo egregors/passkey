@@ -11,31 +11,20 @@ import (
 
 type AuthUserIDKey string
 
-// Auth protects active routes, advancing the session's idle expiry and rotating its
-// bearer ID when due. Activity is recorded on successful authentication at middleware
-// entry, including reads; a later handler error does not undo activity. Put request
-// rejection checks such as CSRF ahead of Auth where feasible.
-//
-// On rotation, Auth sets Cache-Control: no-store and emits the replacement browser-session
-// cookie before calling onSuccess or next; downstream handlers must preserve Cache-Control:
-// no-store. A previous ID inside its grace window still authenticates without renewing,
-// rotating, or emitting cookies. A copied current ID could win rotation, and rotation does
-// not establish fresh user presence. If a rotation response is lost, the old ID expires
-// after grace and the user must sign in again.
-//
+// Auth protects active routes, advancing idle expiry at entry (including reads; later handler
+// errors do not undo activity) and rotating the bearer ID when due. Put checks such as CSRF
+// ahead of Auth where feasible. On rotation, Auth sets Cache-Control: no-store and emits the
+// browser-session cookie before onSuccess/next; downstream handlers must preserve no-store.
 // Never select Auth vs AuthPassive from client headers or query parameters.
-// A nil onFail defaults to Unauthorized; storage errors return 500 without callbacks.
+// Nil onFail defaults to Unauthorized; storage errors return 500 without callbacks or redirects.
 func (p *Passkey) Auth(userIDKey AuthUserIDKey, onSuccess, onFail http.HandlerFunc) func(next http.Handler) http.Handler {
 	return p.auth(SessionAccessActive, userIDKey, onSuccess, onFail)
 }
 
-// AuthPassive protects polling and background routes. It validates the same session,
-// identity, and deadlines as Auth without touching idle or rotation timestamps,
-// rotating the bearer ID, or emitting cookies. A live session may still authenticate
-// passively after rotation becomes due.
-//
+// AuthPassive protects polling and background routes, validating the same session and deadlines
+// without updating timestamps, rotating, or emitting cookies (even when rotation is due).
 // Never select Auth vs AuthPassive from client headers or query parameters.
-// A nil onFail defaults to Unauthorized; storage errors return 500 without callbacks.
+// Nil onFail defaults to Unauthorized; storage errors return 500 without callbacks or redirects.
 func (p *Passkey) AuthPassive(userIDKey AuthUserIDKey, onSuccess, onFail http.HandlerFunc) func(next http.Handler) http.Handler {
 	return p.auth(SessionAccessPassive, userIDKey, onSuccess, onFail)
 }

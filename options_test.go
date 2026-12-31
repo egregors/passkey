@@ -231,24 +231,9 @@ func TestSessionPolicyOptions(t *testing.T) {
 			AbsoluteTimeout:  time.Hour,
 		}
 		for _, opts := range [][]Option{
-			{
-				WithSessionGracePeriod(want.GracePeriod),
-				WithSessionRotationInterval(want.RotationInterval),
-				WithSessionIdleTimeout(want.IdleTimeout),
-				WithSessionAbsoluteTimeout(want.AbsoluteTimeout),
-			},
-			{
-				WithSessionAbsoluteTimeout(want.AbsoluteTimeout),
-				WithSessionIdleTimeout(want.IdleTimeout),
-				WithSessionRotationInterval(want.RotationInterval),
-				WithSessionGracePeriod(want.GracePeriod),
-			},
-			{
-				WithSessionIdleTimeout(want.IdleTimeout),
-				WithSessionGracePeriod(want.GracePeriod),
-				WithSessionAbsoluteTimeout(want.AbsoluteTimeout),
-				WithSessionRotationInterval(want.RotationInterval),
-			},
+			{WithSessionGracePeriod(want.GracePeriod), WithSessionRotationInterval(want.RotationInterval), WithSessionIdleTimeout(want.IdleTimeout), WithSessionAbsoluteTimeout(want.AbsoluteTimeout)},
+			{WithSessionAbsoluteTimeout(want.AbsoluteTimeout), WithSessionIdleTimeout(want.IdleTimeout), WithSessionRotationInterval(want.RotationInterval), WithSessionGracePeriod(want.GracePeriod)},
+			{WithSessionIdleTimeout(want.IdleTimeout), WithSessionGracePeriod(want.GracePeriod), WithSessionAbsoluteTimeout(want.AbsoluteTimeout), WithSessionRotationInterval(want.RotationInterval)},
 		} {
 			p, err := New(newCfg(t), opts...)
 			require.NoError(t, err)
@@ -269,14 +254,14 @@ func TestSessionPolicyOptions(t *testing.T) {
 		{"negative idle", []Option{WithSessionIdleTimeout(-time.Minute)}},
 		{"zero absolute", []Option{WithSessionAbsoluteTimeout(0)}},
 		{"negative absolute", []Option{WithSessionAbsoluteTimeout(-time.Hour)}},
-		{"grace equals rotation", []Option{WithSessionGracePeriod(15 * time.Minute)}},
-		{"grace exceeds rotation", []Option{WithSessionGracePeriod(16 * time.Minute)}},
-		{"rotation equals idle", []Option{WithSessionRotationInterval(30 * time.Minute)}},
-		{"rotation exceeds idle", []Option{WithSessionRotationInterval(31 * time.Minute)}},
-		{"idle equals absolute", []Option{WithSessionIdleTimeout(8 * time.Hour)}},
-		{"idle exceeds absolute", []Option{WithSessionIdleTimeout(9 * time.Hour)}},
-		{"unrepresentable max duration", []Option{WithSessionAbsoluteTimeout(time.Duration(math.MaxInt64))}},
-		{"duplicate valid idle", []Option{WithSessionIdleTimeout(20 * time.Minute), WithSessionIdleTimeout(25 * time.Minute)}},
+		{"grace==rotation", []Option{WithSessionGracePeriod(15 * time.Minute)}},
+		{"grace>rotation", []Option{WithSessionGracePeriod(16 * time.Minute)}},
+		{"rotation==idle", []Option{WithSessionRotationInterval(30 * time.Minute)}},
+		{"rotation>idle", []Option{WithSessionRotationInterval(31 * time.Minute)}},
+		{"idle==absolute", []Option{WithSessionIdleTimeout(8 * time.Hour)}},
+		{"idle>absolute", []Option{WithSessionIdleTimeout(9 * time.Hour)}},
+		{"overflow max duration", []Option{WithSessionAbsoluteTimeout(time.Duration(math.MaxInt64))}},
+		{"duplicate idle", []Option{WithSessionIdleTimeout(20 * time.Minute), WithSessionIdleTimeout(25 * time.Minute)}},
 		{"invalid then valid idle", []Option{WithSessionIdleTimeout(0), WithSessionIdleTimeout(25 * time.Minute)}},
 		{"valid then invalid idle", []Option{WithSessionIdleTimeout(25 * time.Minute), WithSessionIdleTimeout(-time.Minute)}},
 		{"duplicate grace", []Option{WithSessionGracePeriod(10 * time.Second), WithSessionGracePeriod(10 * time.Second)}},

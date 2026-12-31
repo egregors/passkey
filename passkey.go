@@ -1,6 +1,7 @@
 package passkey
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -66,11 +67,10 @@ type Passkey struct {
 
 	mux *http.ServeMux
 
-	log             Logger
-	cookieSettings  CookieSettings
-	sessionPolicy   SessionPolicy
-	setPolicyFields policyField
-	optionErr       error
+	log            Logger
+	cookieSettings CookieSettings
+	sessionPolicy  SessionPolicy
+	optionErr      error
 }
 
 // New creates new Passkey instance
@@ -155,10 +155,19 @@ func (p *Passkey) setupOptions(opts []Option) {
 	setupDefaultOptions(p)
 	for _, opt := range opts {
 		if opt == nil {
-			p.recordOptionError(errors.New("option can't be nil"))
+			if p.optionErr == nil {
+				p.optionErr = errors.New("option can't be nil")
+			}
 			continue
 		}
 		opt(p)
+	}
+	defaults := DefaultSessionPolicy()
+	p.sessionPolicy = SessionPolicy{
+		IdleTimeout:      cmp.Or(p.sessionPolicy.IdleTimeout, defaults.IdleTimeout),
+		RotationInterval: cmp.Or(p.sessionPolicy.RotationInterval, defaults.RotationInterval),
+		AbsoluteTimeout:  cmp.Or(p.sessionPolicy.AbsoluteTimeout, defaults.AbsoluteTimeout),
+		GracePeriod:      cmp.Or(p.sessionPolicy.GracePeriod, defaults.GracePeriod),
 	}
 	if p.cookieSettings.Secure {
 		p.cookieSettings.loginSessionName = "__Host-" + p.cookieSettings.loginSessionName
@@ -168,7 +177,6 @@ func (p *Passkey) setupOptions(opts []Option) {
 }
 
 func setupDefaultOptions(p *Passkey) {
-	p.sessionPolicy = DefaultSessionPolicy()
 	defaultOpts := []Option{
 		WithLogger(logger.NewLogger()),
 		WithSessionCookieNamePrefix(defaultSessionNamePrefix),
@@ -179,8 +187,19 @@ func setupDefaultOptions(p *Passkey) {
 	}
 }
 
-func (p *Passkey) recordOptionError(err error) {
-	p.optionErr = errors.Join(p.optionErr, err)
+func (p *Passkey) setSessionDuration(dst *time.Duration, name string, d time.Duration) {
+	if p.optionErr != nil {
+		return
+	}
+	if *dst != 0 {
+		p.optionErr = fmt.Errorf("%s specified more than once", name)
+		return
+	}
+	if d <= 0 {
+		p.optionErr = fmt.Errorf("%s must be positive", name)
+		return
+	}
+	*dst = d
 }
 
 func (p *Passkey) raiseWarnings() {

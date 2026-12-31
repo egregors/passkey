@@ -294,28 +294,13 @@ type testUserSession struct {
 
 type testUserSessionStore struct {
 	mu        sync.Mutex
-	sessions  map[*testUserSession]struct{}
 	tokens    map[string]*testUserSession
 	nextID    int
 	createErr error
-	accessErr error
-	revokeErr error
-	genToken  func() (string, error)
 }
 
 func newTestUserSessionStore() *testUserSessionStore {
-	return &testUserSessionStore{
-		sessions: make(map[*testUserSession]struct{}),
-		tokens:   make(map[string]*testUserSession),
-	}
-}
-
-func (s *testUserSessionStore) nextTokenLocked() (string, error) {
-	if s.genToken != nil {
-		return s.genToken()
-	}
-	s.nextID++
-	return fmt.Sprintf("test-session-%d", s.nextID), nil
+	return &testUserSessionStore{tokens: make(map[string]*testUserSession)}
 }
 
 func (s *testUserSessionStore) Create(data UserSessionData) (string, error) {
@@ -324,106 +309,62 @@ func (s *testUserSessionStore) Create(data UserSessionData) (string, error) {
 	if s.createErr != nil {
 		return "", s.createErr
 	}
-	token, err := s.nextTokenLocked()
-	if err != nil {
-		return "", err
-	}
-	rec := &testUserSession{current: token, data: cloneSessionData(data)}
-	s.sessions[rec] = struct{}{}
-	s.tokens[token] = rec
+	s.nextID++
+	token := fmt.Sprintf("test-session-%d", s.nextID)
+	s.tokens[token] = &testUserSession{current: token, data: cloneSessionData(data)}
 	return token, nil
 }
 
 func (s *testUserSessionStore) Access(token string, mode SessionAccessMode, policy SessionPolicy) (SessionAccessResult, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.accessErr != nil {
-		return SessionAccessResult{}, false, s.accessErr
-	}
 	rec, ok := s.tokens[token]
 	if !ok {
 		return SessionAccessResult{}, false, nil
 	}
-	now := time.Now()
-	if rec.prev != "" && (rec.grace.IsZero() || !now.Before(rec.grace)) {
-		delete(s.tokens, rec.prev)
-		rec.prev = ""
-		rec.grace = time.Time{}
-	}
-	isCurrent := token == rec.current
-	if !isCurrent && token != rec.prev {
-		return SessionAccessResult{}, false, nil
-	}
-	eval, valid := EvaluateSessionAccess(rec.data, now, mode, policy, isCurrent, rec.grace)
+	res, valid := EvaluateSessionAccess(rec.data, time.Now(), mode, policy, token == rec.current, rec.grace)
 	if !valid {
-		if isCurrent || !now.Before(rec.data.IdleExpiresAt) || !now.Before(rec.data.AbsoluteExpiresAt) {
-			s.deleteLocked(rec)
-		} else {
-			delete(s.tokens, rec.prev)
-			rec.prev = ""
-			rec.grace = time.Time{}
-		}
 		return SessionAccessResult{}, false, nil
 	}
-	if eval.Outcome == SessionAccessRotated {
-		next, err := s.nextTokenLocked()
-		if err != nil {
-			return SessionAccessResult{}, false, err
-		}
-		if rec.prev != "" {
-			delete(s.tokens, rec.prev)
-		}
-		rec.prev = rec.current
-		rec.grace = eval.GraceUntil
-		rec.current = next
-		rec.data = eval.Session
+	switch res.Outcome {
+	case SessionAccessRotated:
+		s.nextID++
+		next := fmt.Sprintf("test-session-%d", s.nextID)
+		delete(s.tokens, rec.prev)
+		rec.prev, rec.grace, rec.current = rec.current, res.GraceUntil, next
+		rec.data = cloneSessionData(res.Session)
 		s.tokens[next] = rec
-		return SessionAccessResult{Outcome: SessionAccessRotated, Session: cloneSessionData(rec.data), NewToken: next, GraceUntil: eval.GraceUntil}, true, nil
-	}
-	if eval.Outcome == SessionAccessCurrent {
+		res.NewToken = next
+	case SessionAccessCurrent:
 		if mode == SessionAccessActive {
-			rec.data = eval.Session
+			rec.data = cloneSessionData(res.Session)
 		}
-		return SessionAccessResult{Outcome: SessionAccessCurrent, Session: cloneSessionData(rec.data)}, true, nil
 	}
-	return SessionAccessResult{Outcome: SessionAccessGrace, Session: cloneSessionData(rec.data), GraceUntil: rec.grace}, true, nil
+	return res, true, nil
 }
 
 func (s *testUserSessionStore) Revoke(token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.revokeErr != nil {
-		return s.revokeErr
-	}
 	rec, ok := s.tokens[token]
-	if !ok {
+	if !ok || (token != rec.current && !time.Now().Before(rec.grace)) {
 		return nil
 	}
-	now := time.Now()
-	if rec.prev != "" && (rec.grace.IsZero() || !now.Before(rec.grace)) {
-		delete(s.tokens, rec.prev)
-		rec.prev = ""
-		rec.grace = time.Time{}
-		if token != rec.current {
-			return nil
-		}
-	}
-	s.deleteLocked(rec)
-	return nil
-}
-
-func (s *testUserSessionStore) deleteLocked(rec *testUserSession) {
-	if rec.prev != "" {
-		delete(s.tokens, rec.prev)
-	}
+	delete(s.tokens, rec.prev)
 	delete(s.tokens, rec.current)
-	delete(s.sessions, rec)
+	return nil
 }
 
 func (s *testUserSessionStore) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.sessions)
+	n := 0
+	for token, rec := range s.tokens {
+		if token == rec.current {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *testUserSessionStore) snapshot(token string) (UserSessionData, bool) {
