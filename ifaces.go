@@ -42,10 +42,10 @@ type UserStore interface {
 	GetByName(username string) (User, error)
 }
 
-// SessionStore is a storage for session data.
+// SessionStore is a storage for WebAuthn ceremony session data.
 // Stores must use distinct key namespaces for each session type and application/tenant scope.
 // Create must return a unique, cryptographically random token with at least 128 bits of entropy.
-// Serialization must preserve all fields, including Purpose; adapters must not synthesize missing fields.
+// Serialization must preserve all fields; adapters must not synthesize missing fields.
 // Consume must atomically retrieve and delete the session identified by token to prevent replay.
 // Get and Consume return (nil, false) for missing or expired records.
 // Login and registration handlers consume ceremony sessions before verification, including failed attempts.
@@ -56,4 +56,30 @@ type SessionStore[T any] interface {
 	Delete(token string)
 	Get(token string) (*T, bool)
 	Consume(token string) (*T, bool)
+}
+
+// UserSessionStore stores logical authenticated sessions and at most one previous-ID grace alias each.
+//
+// Isolate sessions from ceremony stores and other tenants. Generate unique cryptographic tokens
+// (>=128 bits entropy), collision-checked against all live current and grace tokens, and clone UserID
+// on write and read. Serialize Create, Access, and Revoke per logical session using fresh time.Now()
+// inside the atomic operation and delegate transitions to EvaluateSessionAccess (no Get/Delete/Create
+// rotation, partial updates, stale writes, or resurrection).
+//
+// Count logical sessions (not grace aliases) toward capacity, return ErrSessionStoreFull when full,
+// never chain aliases, and reclaim expired sessions and aliases lazily without background workers.
+// Previous IDs are valid only while now < GraceUntil and must never renew, rotate, extend grace, or
+// disclose the successor token. Access returns (zero, false, nil) for missing, invalid, or expired
+// records; non-nil errors are reserved for backend/entropy failures. Revoke must be idempotent,
+// return nil for missing or already-revoked tokens, delete the entire logical session for a current
+// or still-valid previous ID, and ignore expired previous IDs. Never include secrets or tokens in errors.
+//
+// Tradeoff: a copied current ID can win rotation, a copied previous ID works during grace, rotation
+// does not prove fresh user presence, and a lost rotation response requires signing in again after grace.
+// See https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#session-expiration
+// and https://pages.nist.gov/800-63-4/sp800-63b/session/.
+type UserSessionStore interface {
+	Create(data UserSessionData) (string, error)
+	Access(token string, mode SessionAccessMode, policy SessionPolicy) (SessionAccessResult, bool, error)
+	Revoke(token string) error
 }

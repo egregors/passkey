@@ -148,7 +148,7 @@ type loginReplayFixture struct {
 	token            string
 	assertion        []byte
 	invalidAssertion []byte
-	authSessions     *loginReplayStore[UserSessionData]
+	authSessions     *testUserSessionStore
 }
 
 // Only user persistence is mocked: challenge consumption and signature verification are real.
@@ -169,7 +169,7 @@ func newLoginReplayFixture(t *testing.T) *loginReplayFixture {
 	}})
 	users := NewMockUserStore(t)
 	loginSessions := &loginReplayStore[webauthn.SessionData]{data: make(map[string]webauthn.SessionData)}
-	authSessions := &loginReplayStore[UserSessionData]{data: make(map[string]UserSessionData)}
+	authSessions := newTestUserSessionStore()
 	p, err := New(Config{
 		WebauthnConfig: &webauthn.Config{RPID: "example.com", RPDisplayName: "test", RPOrigins: []string{"https://example.com"}},
 		UserStore:      users, LoginSessionStore: loginSessions, UserSessionStore: authSessions,
@@ -283,4 +283,96 @@ func (s *loginReplayStore[T]) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.data)
+}
+
+type testUserSession struct {
+	current string
+	prev    string
+	grace   time.Time
+	data    UserSessionData
+}
+
+type testUserSessionStore struct {
+	mu        sync.Mutex
+	tokens    map[string]*testUserSession
+	nextID    int
+	createErr error
+}
+
+func newTestUserSessionStore() *testUserSessionStore {
+	return &testUserSessionStore{tokens: make(map[string]*testUserSession)}
+}
+
+func (s *testUserSessionStore) Create(data UserSessionData) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.createErr != nil {
+		return "", s.createErr
+	}
+	s.nextID++
+	token := fmt.Sprintf("test-session-%d", s.nextID)
+	s.tokens[token] = &testUserSession{current: token, data: cloneSessionData(data)}
+	return token, nil
+}
+
+func (s *testUserSessionStore) Access(token string, mode SessionAccessMode, policy SessionPolicy) (SessionAccessResult, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.tokens[token]
+	if !ok {
+		return SessionAccessResult{}, false, nil
+	}
+	res, valid := EvaluateSessionAccess(rec.data, time.Now(), mode, policy, token == rec.current, rec.grace)
+	if !valid {
+		return SessionAccessResult{}, false, nil
+	}
+	switch res.Outcome {
+	case SessionAccessRotated:
+		s.nextID++
+		next := fmt.Sprintf("test-session-%d", s.nextID)
+		delete(s.tokens, rec.prev)
+		rec.prev, rec.grace, rec.current = rec.current, res.GraceUntil, next
+		rec.data = cloneSessionData(res.Session)
+		s.tokens[next] = rec
+		res.NewToken = next
+	case SessionAccessCurrent:
+		if mode == SessionAccessActive {
+			rec.data = cloneSessionData(res.Session)
+		}
+	}
+	return res, true, nil
+}
+
+func (s *testUserSessionStore) Revoke(token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.tokens[token]
+	if !ok || (token != rec.current && !time.Now().Before(rec.grace)) {
+		return nil
+	}
+	delete(s.tokens, rec.prev)
+	delete(s.tokens, rec.current)
+	return nil
+}
+
+func (s *testUserSessionStore) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for token, rec := range s.tokens {
+		if token == rec.current {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *testUserSessionStore) snapshot(token string) (UserSessionData, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.tokens[token]
+	if !ok {
+		return UserSessionData{}, false
+	}
+	return cloneSessionData(rec.data), true
 }

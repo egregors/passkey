@@ -35,13 +35,28 @@ func WithSessionCookieNamePrefix(prefix string) Option {
 	}
 }
 
-// WithUserSessionMaxAge sets the max age of the user session cookie.
-func WithUserSessionMaxAge(maxAge time.Duration) Option {
+// WithSessionIdleTimeout sets how long an authenticated session may remain inactive (default 30m).
+func WithSessionIdleTimeout(d time.Duration) Option {
+	return func(p *Passkey) { p.setSessionDuration(&p.sessionPolicy.IdleTimeout, "session idle timeout", d) }
+}
+
+// WithSessionRotationInterval sets how often active current-token requests rotate the session ID (default 15m).
+func WithSessionRotationInterval(d time.Duration) Option {
 	return func(p *Passkey) {
-		if maxAge > 0 {
-			p.cookieSettings.userSessionMaxAge = maxAge
-		}
+		p.setSessionDuration(&p.sessionPolicy.RotationInterval, "session rotation interval", d)
 	}
+}
+
+// WithSessionAbsoluteTimeout sets the hard session lifetime from login (default 8h).
+func WithSessionAbsoluteTimeout(d time.Duration) Option {
+	return func(p *Passkey) {
+		p.setSessionDuration(&p.sessionPolicy.AbsoluteTimeout, "session absolute timeout", d)
+	}
+}
+
+// WithSessionGracePeriod sets how long the immediately preceding session ID stays valid after rotation (default 30s).
+func WithSessionGracePeriod(d time.Duration) Option {
+	return func(p *Passkey) { p.setSessionDuration(&p.sessionPolicy.GracePeriod, "session grace period", d) }
 }
 
 func camelCaseConcat(ws ...string) string {

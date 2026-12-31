@@ -1,15 +1,18 @@
 package passkey
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
-	"github.com/egregors/passkey/v2/deps"
+	"github.com/egregors/passkey/v3/deps"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	logger "github.com/egregors/passkey/v2/log"
+	logger "github.com/egregors/passkey/v3/log"
 )
 
 const (
@@ -24,8 +27,6 @@ const (
 	defaultUserSessionName           = "usid"
 	defaultLoginSessionMaxAge        = 5 * time.Minute
 	defaultRegistrationSessionMaxAge = 5 * time.Minute
-	defaultUserSessionMaxAge         = 60 * time.Minute
-	userSessionPurpose               = "passkey:user-session:v1"
 )
 
 type Config struct {
@@ -33,19 +34,13 @@ type Config struct {
 	UserStore
 	LoginSessionStore        SessionStore[webauthn.SessionData]
 	RegistrationSessionStore SessionStore[RegistrationSessionData]
-	UserSessionStore         SessionStore[UserSessionData]
+	UserSessionStore         UserSessionStore
 }
 
 type RegistrationSessionData struct {
 	Username string
 	Session  webauthn.SessionData
 	Expires  time.Time
-}
-
-type UserSessionData struct {
-	Purpose string
-	UserID  []byte
-	Expires time.Time
 }
 
 type CookieSettings struct {
@@ -55,7 +50,6 @@ type CookieSettings struct {
 	userSessionName           string
 	loginSessionMaxAge        time.Duration
 	registrationSessionMaxAge time.Duration
-	userSessionMaxAge         time.Duration
 	Secure                    bool
 	HttpOnly                  bool //nolint:revive // naming from http.Cookie
 	SameSite                  http.SameSite
@@ -69,12 +63,14 @@ type Passkey struct {
 	userStore                UserStore
 	loginSessionStore        SessionStore[webauthn.SessionData]
 	registrationSessionStore SessionStore[RegistrationSessionData]
-	userSessionStore         SessionStore[UserSessionData]
+	userSessionStore         UserSessionStore
 
 	mux *http.ServeMux
 
 	log            Logger
 	cookieSettings CookieSettings
+	sessionPolicy  SessionPolicy
+	optionErr      error
 }
 
 // New creates new Passkey instance
@@ -92,6 +88,9 @@ func New(cfg Config, opts ...Option) (*Passkey, error) {
 
 	p.setupCookieSettings()
 	p.setupOptions(opts)
+	if err := p.must(); err != nil {
+		return nil, fmt.Errorf("invalid cfg: %w", err)
+	}
 	p.setupRoutes()
 
 	err := p.setupWebAuthn()
@@ -99,15 +98,18 @@ func New(cfg Config, opts ...Option) (*Passkey, error) {
 		return nil, fmt.Errorf("can't create webauthn: %w", err)
 	}
 
-	if err := p.must(); err != nil {
-		return nil, fmt.Errorf("invalid cfg: %w", err)
-	}
 	p.raiseWarnings()
 
 	return p, nil
 }
 
 func (p *Passkey) must() error {
+	if p.optionErr != nil {
+		return p.optionErr
+	}
+	if err := validateSessionPolicy(p.sessionPolicy, time.Now()); err != nil {
+		return err
+	}
 	for _, name := range []string{p.cookieSettings.loginSessionName, p.cookieSettings.registrationSessionName, p.cookieSettings.userSessionName} {
 		//nolint:gosec // Name validation only; this cookie is never sent.
 		if err := (&http.Cookie{Name: name}).Valid(); err != nil {
@@ -128,7 +130,7 @@ func (p *Passkey) must() error {
 
 func mustNotNil(nillable map[string]any) error {
 	for k, v := range nillable {
-		if v == nil {
+		if isNil(v) {
 			return fmt.Errorf("%s can't be nil", k)
 		}
 	}
@@ -136,10 +138,36 @@ func mustNotNil(nillable map[string]any) error {
 	return nil
 }
 
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
 func (p *Passkey) setupOptions(opts []Option) {
 	setupDefaultOptions(p)
 	for _, opt := range opts {
+		if opt == nil {
+			if p.optionErr == nil {
+				p.optionErr = errors.New("option can't be nil")
+			}
+			continue
+		}
 		opt(p)
+	}
+	defaults := DefaultSessionPolicy()
+	p.sessionPolicy = SessionPolicy{
+		IdleTimeout:      cmp.Or(p.sessionPolicy.IdleTimeout, defaults.IdleTimeout),
+		RotationInterval: cmp.Or(p.sessionPolicy.RotationInterval, defaults.RotationInterval),
+		AbsoluteTimeout:  cmp.Or(p.sessionPolicy.AbsoluteTimeout, defaults.AbsoluteTimeout),
+		GracePeriod:      cmp.Or(p.sessionPolicy.GracePeriod, defaults.GracePeriod),
 	}
 	if p.cookieSettings.Secure {
 		p.cookieSettings.loginSessionName = "__Host-" + p.cookieSettings.loginSessionName
@@ -152,7 +180,6 @@ func setupDefaultOptions(p *Passkey) {
 	defaultOpts := []Option{
 		WithLogger(logger.NewLogger()),
 		WithSessionCookieNamePrefix(defaultSessionNamePrefix),
-		WithUserSessionMaxAge(defaultUserSessionMaxAge),
 	}
 
 	for _, opt := range defaultOpts {
@@ -160,11 +187,22 @@ func setupDefaultOptions(p *Passkey) {
 	}
 }
 
-func (p *Passkey) raiseWarnings() {
-	if p.cookieSettings.userSessionMaxAge == 0 {
-		p.log.Warnf("session max age is not set")
+func (p *Passkey) setSessionDuration(dst *time.Duration, name string, d time.Duration) {
+	if p.optionErr != nil {
+		return
 	}
+	if *dst != 0 {
+		p.optionErr = fmt.Errorf("%s specified more than once", name)
+		return
+	}
+	if d <= 0 {
+		p.optionErr = fmt.Errorf("%s must be positive", name)
+		return
+	}
+	*dst = d
+}
 
+func (p *Passkey) raiseWarnings() {
 	if !p.cookieSettings.Secure {
 		p.log.Warnf("cookie is not secure!")
 	}
@@ -203,7 +241,6 @@ func (p *Passkey) setupCookieSettings() {
 		userSessionName:           defaultUserSessionName,
 		loginSessionMaxAge:        defaultLoginSessionMaxAge,
 		registrationSessionMaxAge: defaultRegistrationSessionMaxAge,
-		userSessionMaxAge:         defaultUserSessionMaxAge,
 		Secure:                    true,
 		HttpOnly:                  true,
 		SameSite:                  http.SameSiteLaxMode,

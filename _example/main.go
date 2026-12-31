@@ -10,12 +10,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/egregors/passkey/v2"
-	"github.com/egregors/passkey/v2/log"
+	"github.com/egregors/passkey/v3"
+	"github.com/egregors/passkey/v3/log"
 )
 
 //go:embed web/*
@@ -37,7 +36,6 @@ func main() {
 
 	opts := []passkey.Option{
 		passkey.WithLogger(l),
-		passkey.WithUserSessionMaxAge(60 * time.Minute),
 		passkey.WithSessionCookieNamePrefix("passkeyDemo"),
 	}
 	if proto == "http" {
@@ -54,7 +52,7 @@ func main() {
 			UserStore:                users,
 			LoginSessionStore:        NewSessionStore[webauthn.SessionData](),
 			RegistrationSessionStore: NewSessionStore[passkey.RegistrationSessionData](),
-			UserSessionStore:         NewSessionStore[passkey.UserSessionData](),
+			UserSessionStore:         NewUserSessionStore(),
 		},
 		opts...,
 	)
@@ -75,6 +73,10 @@ func exampleMux(pkey *passkey.Passkey, users passkey.UserStore) *http.ServeMux {
 	mux.Handle("/", http.FileServer(http.FS(web)))
 	mux.HandleFunc("/logout", pkey.Logout)
 	mux.Handle("/private", pkey.Auth(userKey, nil, passkey.RedirectUnauthorized(url.URL{Path: "/"}))(privateHandler(users)))
+	mux.Handle("/session/status", pkey.AuthPassive(userKey, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+	})))
 	return mux
 }
 

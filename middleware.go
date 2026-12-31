@@ -1,6 +1,7 @@
 package passkey
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/url"
@@ -10,30 +11,56 @@ import (
 
 type AuthUserIDKey string
 
-// Auth adds a valid user session's ID to the context, or calls onFail.
-// A nil onFail defaults to Unauthorized.
+// Auth protects active routes, advancing idle expiry at entry (including reads; later handler
+// errors do not undo activity) and rotating the bearer ID when due. Put checks such as CSRF
+// ahead of Auth where feasible. On rotation, Auth sets Cache-Control: no-store and emits the
+// browser-session cookie before onSuccess/next; downstream handlers must preserve no-store.
+// Never select Auth vs AuthPassive from client headers or query parameters.
+// Nil onFail defaults to Unauthorized; storage errors return 500 without callbacks or redirects.
 func (p *Passkey) Auth(userIDKey AuthUserIDKey, onSuccess, onFail http.HandlerFunc) func(next http.Handler) http.Handler {
+	return p.auth(SessionAccessActive, userIDKey, onSuccess, onFail)
+}
+
+// AuthPassive protects polling and background routes, validating the same session and deadlines
+// without updating timestamps, rotating, or emitting cookies (even when rotation is due).
+// Never select Auth vs AuthPassive from client headers or query parameters.
+// Nil onFail defaults to Unauthorized; storage errors return 500 without callbacks or redirects.
+func (p *Passkey) AuthPassive(userIDKey AuthUserIDKey, onSuccess, onFail http.HandlerFunc) func(next http.Handler) http.Handler {
+	return p.auth(SessionAccessPassive, userIDKey, onSuccess, onFail)
+}
+
+func (p *Passkey) auth(mode SessionAccessMode, userIDKey AuthUserIDKey, onSuccess, onFail http.HandlerFunc) func(next http.Handler) http.Handler {
 	if onFail == nil {
 		onFail = Unauthorized
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sid, err := sessionCookie(r, p.cookieSettings.userSessionName)
+			if err != nil || !isValidSessionToken(p.cookieSettings.userSessionName, sid.Value) {
+				exec(onFail, w, r)
+
+				return
+			}
+
+			requestStart := time.Now()
+			result, ok, err := p.userSessionStore.Access(sid.Value, mode, p.sessionPolicy)
 			if err != nil {
+				p.log.Errorf("can't access user session")
+				JSONResponse(w, "internal server error", http.StatusInternalServerError)
+
+				return
+			}
+			if !ok || !p.validateAccessResult(sid.Value, mode, result, requestStart, time.Now()) {
 				exec(onFail, w, r)
 
 				return
 			}
 
-			session, ok := p.userSessionStore.Get(sid.Value)
-			if !ok || session == nil || session.Purpose != userSessionPurpose ||
-				len(session.UserID) == 0 || !time.Now().Before(session.Expires) {
-				exec(onFail, w, r)
-
-				return
+			if result.Outcome == SessionAccessRotated {
+				p.setUserSessionCookie(w, result.NewToken)
 			}
 
-			ctx := context.WithValue(r.Context(), userIDKey, session.UserID)
+			ctx := context.WithValue(r.Context(), userIDKey, bytes.Clone(result.Session.UserID))
 			r = r.WithContext(ctx)
 
 			exec(onSuccess, w, r)

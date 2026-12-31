@@ -328,13 +328,24 @@ func (p *Passkey) finishLogin(w http.ResponseWriter, r *http.Request) {
 	p.log.Debugf("credential updated")
 
 	p.log.Debugf("try to save user session")
-	t, err := p.userSessionStore.Create(UserSessionData{
-		Purpose: userSessionPurpose,
-		UserID:  session.UserID,
-		Expires: time.Now().Add(p.cookieSettings.userSessionMaxAge),
-	})
-	if err != nil {
-		err = fmt.Errorf("can't save user session: %w", err)
+	sessionData, sessionErr := NewUserSession(session.UserID, time.Now(), p.sessionPolicy)
+	if sessionErr != nil {
+		err = errors.New("can't build user session")
+
+		return
+	}
+	t, createErr := p.userSessionStore.Create(sessionData)
+	if createErr != nil {
+		if errors.Is(createErr, ErrSessionStoreFull) {
+			err = fmt.Errorf("can't save user session: %w", ErrSessionStoreFull)
+		} else {
+			err = errors.New("can't save user session")
+		}
+
+		return
+	}
+	if !isValidSessionToken(p.cookieSettings.userSessionName, t) {
+		err = errors.New("can't save user session")
 
 		return
 	}
@@ -367,12 +378,10 @@ func (p *Passkey) setRegistrationSessionCookie(w http.ResponseWriter, value stri
 }
 
 func (p *Passkey) setUserSessionCookie(w http.ResponseWriter, value string) {
-	p.setSessionCookie(
-		w,
-		p.cookieSettings.userSessionName,
-		value,
-		p.cookieSettings.userSessionMaxAge,
-	)
+	// Prevent shared caches from storing responses that carry a bearer session cookie.
+	w.Header().Set("Cache-Control", "no-store")
+	// MaxAge 0 omits Max-Age/Expires so server-side deadlines govern lifetime.
+	p.setSessionCookie(w, p.cookieSettings.userSessionName, value, 0)
 }
 
 func (p *Passkey) setSessionCookie(w http.ResponseWriter, name, value string, maxAge time.Duration) {
@@ -403,7 +412,13 @@ func (p *Passkey) Logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p.userSessionStore.Delete(sid.Value)
+	if sid.Value != "" {
+		if err := p.userSessionStore.Revoke(sid.Value); err != nil {
+			p.log.Errorf("can't revoke user session")
+			writeHandlerError(w, errors.New("can't revoke user session"))
+			return
+		}
+	}
 	p.deleteSessionCookie(p.cookieSettings.userSessionName, w)
 	w.WriteHeader(http.StatusNoContent)
 }

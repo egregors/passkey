@@ -19,7 +19,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/egregors/passkey/v2"
+	"github.com/egregors/passkey/v3"
 )
 
 func TestPrivateHandler(t *testing.T) {
@@ -64,7 +64,7 @@ func TestExampleRegistrationLoginPrivateLogout(t *testing.T) {
 		UserStore:                users,
 		LoginSessionStore:        NewSessionStore[webauthn.SessionData](),
 		RegistrationSessionStore: NewSessionStore[passkey.RegistrationSessionData](),
-		UserSessionStore:         NewSessionStore[passkey.UserSessionData](),
+		UserSessionStore:         NewUserSessionStore(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +168,13 @@ func TestExampleRegistrationLoginPrivateLogout(t *testing.T) {
 	w := request(http.MethodGet, "/private", nil, http.StatusOK)
 	if !strings.Contains(w.Body.String(), "Hi, alice!") {
 		t.Fatal("private page did not resolve the registered user")
+	}
+	status := request(http.MethodGet, "/session/status", nil, http.StatusNoContent)
+	if len(status.Result().Cookies()) != 0 {
+		t.Fatalf("passive route unexpectedly set cookies: %+v", status.Result().Cookies())
+	}
+	if status.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("passive route missing Cache-Control: no-store, got %q", status.Header().Get("Cache-Control"))
 	}
 	user, err := users.GetByName("alice")
 	if err != nil {

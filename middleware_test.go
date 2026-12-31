@@ -14,8 +14,23 @@ import (
 )
 
 func TestAuth(t *testing.T) {
+	now := time.Now()
+	validResult := func(userID []byte) SessionAccessResult {
+		return SessionAccessResult{
+			Outcome: SessionAccessCurrent,
+			Session: UserSessionData{
+				Purpose:           userSessionPurpose,
+				UserID:            userID,
+				CreatedAt:         now,
+				LastActiveAt:      now,
+				IdleExpiresAt:     now.Add(defaultSessionIdleTimeout),
+				RotateAt:          now.Add(defaultSessionRotationInterval),
+				AbsoluteExpiresAt: now.Add(defaultSessionAbsoluteTimeout),
+			},
+		}
+	}
 	type args struct {
-		userSessionStore func() SessionStore[UserSessionData]
+		userSessionStore func() UserSessionStore
 		onSuccess        http.HandlerFunc
 		onFail           http.HandlerFunc
 		req              func() *http.Request
@@ -29,15 +44,11 @@ func TestAuth(t *testing.T) {
 		{
 			name: "200: session is valid",
 			args: args{
-				userSessionStore: func() SessionStore[UserSessionData] {
-					store := NewMockSessionStore[UserSessionData](t)
+				userSessionStore: func() UserSessionStore {
+					store := NewMockUserSessionStore(t)
 					store.EXPECT().
-						Get("valid").
-						Return(&UserSessionData{
-							Purpose: userSessionPurpose,
-							UserID:  []byte("42"),
-							Expires: time.Now().Add(time.Hour),
-						}, true).
+						Access("valid", SessionAccessActive, DefaultSessionPolicy()).
+						Return(validResult([]byte("42")), true, nil).
 						Times(1)
 
 					return store
@@ -59,15 +70,11 @@ func TestAuth(t *testing.T) {
 		{
 			name: "200: session is valid and onSuccess handler is called",
 			args: args{
-				userSessionStore: func() SessionStore[UserSessionData] {
-					store := NewMockSessionStore[UserSessionData](t)
+				userSessionStore: func() UserSessionStore {
+					store := NewMockUserSessionStore(t)
 					store.EXPECT().
-						Get("valid").
-						Return(&UserSessionData{
-							Purpose: userSessionPurpose,
-							UserID:  []byte("42"),
-							Expires: time.Now().Add(time.Hour),
-						}, true).
+						Access("valid", SessionAccessActive, DefaultSessionPolicy()).
+						Return(validResult([]byte("42")), true, nil).
 						Times(1)
 
 					return store
@@ -93,13 +100,13 @@ func TestAuth(t *testing.T) {
 			},
 		},
 		{
-			name: "401: missing session + redirect to target URL",
+			name: "303: missing session + redirect to target URL",
 			args: args{
-				userSessionStore: func() SessionStore[UserSessionData] {
-					store := NewMockSessionStore[UserSessionData](t)
+				userSessionStore: func() UserSessionStore {
+					store := NewMockUserSessionStore(t)
 					store.EXPECT().
-						Get("missing").
-						Return(nil, false).
+						Access("missing", SessionAccessActive, DefaultSessionPolicy()).
+						Return(SessionAccessResult{}, false, nil).
 						Times(1)
 
 					return store
@@ -126,8 +133,8 @@ func TestAuth(t *testing.T) {
 		{
 			name: "401: missing session cookie",
 			args: args{
-				userSessionStore: func() SessionStore[UserSessionData] {
-					return NewMockSessionStore[UserSessionData](t)
+				userSessionStore: func() UserSessionStore {
+					return NewMockUserSessionStore(t)
 				},
 				onSuccess: nil,
 				onFail:    Unauthorized,
@@ -142,11 +149,11 @@ func TestAuth(t *testing.T) {
 		{
 			name: "401: missing session",
 			args: args{
-				userSessionStore: func() SessionStore[UserSessionData] {
-					store := NewMockSessionStore[UserSessionData](t)
+				userSessionStore: func() UserSessionStore {
+					store := NewMockUserSessionStore(t)
 					store.EXPECT().
-						Get("missing").
-						Return(nil, false).
+						Access("missing", SessionAccessActive, DefaultSessionPolicy()).
+						Return(SessionAccessResult{}, false, nil).
 						Times(1)
 
 					return store
@@ -168,15 +175,22 @@ func TestAuth(t *testing.T) {
 		{
 			name: "401: session expired",
 			args: args{
-				userSessionStore: func() SessionStore[UserSessionData] {
-					store := NewMockSessionStore[UserSessionData](t)
+				userSessionStore: func() UserSessionStore {
+					store := NewMockUserSessionStore(t)
 					store.EXPECT().
-						Get("expired").
-						Return(&UserSessionData{
-							Purpose: userSessionPurpose,
-							UserID:  []byte("42"),
-							Expires: time.Now().Add(-time.Hour),
-						}, true).
+						Access("expired", SessionAccessActive, DefaultSessionPolicy()).
+						Return(SessionAccessResult{
+							Outcome: SessionAccessCurrent,
+							Session: UserSessionData{
+								Purpose:           userSessionPurpose,
+								UserID:            []byte("42"),
+								CreatedAt:         now.Add(-2 * time.Hour),
+								LastActiveAt:      now.Add(-2 * time.Hour),
+								IdleExpiresAt:     now.Add(-time.Hour),
+								RotateAt:          now.Add(-time.Hour),
+								AbsoluteExpiresAt: now.Add(time.Hour),
+							},
+						}, true, nil).
 						Times(1)
 
 					return store
@@ -248,7 +262,7 @@ func TestAuthDefaultFailure(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := securityPasskey(t)
 			if tt.lookup {
-				p.userSessionStore.(*MockSessionStore[UserSessionData]).On("Get", "unknown").Return(nil, false).Once()
+				p.userSessionStore.(*MockUserSessionStore).On("Access", "unknown", SessionAccessActive, DefaultSessionPolicy()).Return(SessionAccessResult{}, false, nil).Once()
 			}
 			succeeded, reached := false, false
 			handler := p.Auth("user", func(http.ResponseWriter, *http.Request) {

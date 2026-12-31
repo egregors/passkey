@@ -17,7 +17,7 @@
 
 - **WebAuthn Ceremonies**: Handlers for passkey registration and login flows.
 - **Session Management**: Isolated, bounded session stores for registration, login, and authenticated user sessions.
-- **Authentication Middleware**: Standard HTTP middleware to protect routes and inject authenticated user IDs into context.
+- **Authentication Middleware**: Active (`Auth`) and passive (`AuthPassive`) middleware with default idle expiry, mandatory rotation, and grace windows.
 - **Pluggable Storage**: Interfaces for account persistence and session caching.
 
 > [!NOTE]
@@ -38,25 +38,26 @@ Actual versions:
 Requires Go 1.26 or newer.
 
 ```bash
-go get github.com/egregors/passkey
+go get github.com/egregors/passkey/v3
 ```
 
 ## Usage
 
 ### 1. Implement storage
 
-Implement [`UserStore`, `User`, and `SessionStore[T]`](ifaces.go). Passkey uses one user store and three typed session stores:
+Implement [`UserStore`, `User`, `SessionStore[T]`, and `UserSessionStore`](ifaces.go). Passkey uses one user store, two generic ceremony stores, and one purpose-specific authenticated-session store:
 
 | Store | Record Type | Purpose | Methods |
 |---|---|---|---|
 | `UserStore` | `passkey.User` | Accounts and registered credentials | `Create`, `UpdateCredential`, `Get`, `GetByName` |
 | `LoginSessionStore` | `webauthn.SessionData` | Pending login challenges | `Create`, `Delete`, `Get`, `Consume` |
 | `RegistrationSessionStore` | `passkey.RegistrationSessionData` | Pending registration challenges | `Create`, `Delete`, `Get`, `Consume` |
-| `UserSessionStore` | `passkey.UserSessionData` | Authenticated user sessions | `Create`, `Delete`, `Get`, `Consume` |
+| `UserSessionStore` | `passkey.UserSessionData` | Authenticated user sessions | `Create`, `Access`, `Revoke` |
 
 - `UserStore.Create` atomically persists the account and initial credential, returning `ErrUserAlreadyExists` on conflicts. Lookups return `ErrUserNotFound` for missing users.
 - `UserStore.UpdateCredential` atomically updates a credential's authentication state (signature counters, clone warnings).
 - `SessionStore.Consume` must atomically retrieve and delete a challenge to prevent replay attacks.
+- `UserSessionStore.Access` must serialize access, rotation, and revocation per logical session and delegate policy transitions to `passkey.EvaluateSessionAccess`.
 - Registration creates new accounts only; users log in separately after registering.
 
 See [ifaces.go](ifaces.go) for detailed interface contracts and [_example/storage.go](_example/storage.go) for an in-memory reference implementation.
@@ -71,10 +72,9 @@ package main
 import (
 	"log"
 	"net/http"
-	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
-	"github.com/egregors/passkey/v2"
+	"github.com/egregors/passkey/v3"
 )
 
 func main() {
@@ -91,7 +91,6 @@ func main() {
 			UserSessionStore:         userSessionStore,
 		},
 		passkey.WithInsecureCookie(), // Use only for local HTTP development!
-		passkey.WithUserSessionMaxAge(60 * time.Minute),
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -109,15 +108,18 @@ func main() {
 }
 ```
 
-### 3. Protect routes with middleware
+### 3. Protect routes with active and passive middleware
 
-Use `pkey.Auth` to protect authenticated endpoints. Pass a typed `AuthUserIDKey` to retrieve the authenticated user ID from context with `passkey.UserIDFromCtx`:
+Use `pkey.Auth` for normal authenticated endpoints and `pkey.AuthPassive` for polling or background fetches. Pass a typed `AuthUserIDKey` to retrieve the authenticated user ID from context with `passkey.UserIDFromCtx`:
 
 ```go
 const userKey passkey.AuthUserIDKey = "userID"
 
 // Register inside main (before http.ListenAndServe):
 mux.Handle("/private", pkey.Auth(userKey, nil, nil)(http.HandlerFunc(privateHandler)))
+mux.Handle("/session/status", pkey.AuthPassive(userKey, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+})))
 
 func privateHandler(w http.ResponseWriter, r *http.Request) {
 	userID, ok := passkey.UserIDFromCtx(r.Context(), userKey)
@@ -132,7 +134,11 @@ func privateHandler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-- When `onFail` is `nil`, unauthenticated requests return `401 Unauthorized`.
+- `Auth` records activity at entry (even on reads or later handler errors), extends idle expiry up to the absolute deadline, and rotates when due. Put checks like CSRF ahead of `Auth` where feasible.
+- `AuthPassive` validates the same session and deadlines without renewing, rotating, or emitting cookies. Never select `Auth` vs `AuthPassive` from client headers or query parameters.
+- Authenticated cookies are browser-session cookies emitted with `Cache-Control: no-store` only on login and rotation; downstream handlers must preserve `no-store`. Logout explicitly deletes the cookie.
+- A lost rotation response requires signing in again after grace expires. Tradeoff: only a copied current ID can win rotation, a copied previous ID remains usable during grace, and rotation does not prove fresh user presence.
+- When `onFail` is `nil`, unauthenticated requests return `401 Unauthorized`; storage errors return `500` without callbacks or redirects.
 - You can provide a custom failure handler or use `passkey.RedirectUnauthorized(url.URL{Path: "/login"})`.
 - When provided, `onSuccess` runs before the protected handler.
 - The middleware validates the session; your application handlers remain responsible for verifying account status and application authorization.
@@ -170,9 +176,21 @@ Pass functional options to `passkey.New`:
 | `WithLogger(logger)` | Built-in logger | Provide a custom `passkey.Logger` |
 | `WithInsecureCookie()` | Disabled | Use unprefixed, non-Secure cookies for local HTTP development |
 | `WithSessionCookieNamePrefix(prefix)` | `"pk"` | Set base prefix for session cookies |
-| `WithUserSessionMaxAge(duration)` | 60 minutes | Set authenticated-session lifetime and cookie max age |
+| `WithSessionIdleTimeout(duration)` | 30 minutes | Reset idle deadline on active requests, capped at absolute deadline |
+| `WithSessionRotationInterval(duration)` | 15 minutes | Rotate the bearer session ID on the first active request at or after interval |
+| `WithSessionAbsoluteTimeout(duration)` | 8 hours | Hard session lifetime from login |
+| `WithSessionGracePeriod(duration)` | 30 seconds | Accept the immediately preceding ID during concurrent rotation |
 
-Production cookies default to `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Lax` cookies served over HTTPS.
+Session durations must be positive, representable, unique per option, and satisfy `grace < rotation < idle < absolute`.
+Production cookies default to `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Lax` browser-session cookies served over HTTPS.
+
+## Migrating from v2 to v3
+
+- Update the module import path to `github.com/egregors/passkey/v3`.
+- Replace `SessionStore[UserSessionData]` with `UserSessionStore` (`Create`, `Access`, `Revoke`). Delegate validation and transitions to `EvaluateSessionAccess`; see [ifaces.go](ifaces.go) and [_example/storage.go](_example/storage.go).
+- Replace `WithUserSessionMaxAge` with `WithSessionIdleTimeout`, `WithSessionRotationInterval`, `WithSessionAbsoluteTimeout`, and `WithSessionGracePeriod`.
+- Authenticated cookies no longer set `MaxAge` or `Expires`; server-side idle and absolute deadlines govern lifetime.
+- Existing v2 user sessions lack the new metadata and purpose (`passkey:user-session:v2`), so users must sign in again after upgrading.
 
 ## Example Application
 

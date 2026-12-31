@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/egregors/passkey/v2/deps"
+	"github.com/egregors/passkey/v3/deps"
 )
 
 func withAllowedOrigin(r *http.Request) *http.Request {
@@ -24,7 +24,7 @@ func securityPasskey(t *testing.T, opts ...Option) *Passkey {
 		WebauthnConfig: &webauthn.Config{RPID: "example.com", RPDisplayName: "test", RPOrigins: []string{"https://example.com"}},
 		UserStore:      NewMockUserStore(t), LoginSessionStore: NewMockSessionStore[webauthn.SessionData](t),
 		RegistrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-		UserSessionStore:         NewMockSessionStore[UserSessionData](t),
+		UserSessionStore:         NewMockUserSessionStore(t),
 	}, opts...)
 	require.NoError(t, err)
 	p.webAuthn = deps.NewMockWebAuthnInterface(t)
@@ -149,6 +149,12 @@ func TestCookieScopeAndOptionOrder(t *testing.T) {
 						p.deleteSessionCookie(cookie.Name, rec)
 						cookie = rec.Result().Cookies()[0]
 						assert.Equal(t, -1, cookie.MaxAge)
+					} else if cookie.Name == p.cookieSettings.userSessionName {
+						assert.Zero(t, cookie.MaxAge)
+						assert.True(t, cookie.Expires.IsZero())
+						assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+					} else {
+						assert.Positive(t, cookie.MaxAge)
 					}
 					assert.Equal(t, tt.secure, cookie.Secure)
 					assert.Equal(t, "/", cookie.Path)

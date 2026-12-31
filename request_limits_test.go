@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/egregors/passkey/v2/deps"
+	"github.com/egregors/passkey/v3/deps"
 )
 
 func TestMountedRoutesRejectOversizedBodies(t *testing.T) {
@@ -38,7 +38,7 @@ func TestMountedRoutesRejectOversizedBodies(t *testing.T) {
 						userStore:                NewMockUserStore(t),
 						loginSessionStore:        NewMockSessionStore[webauthn.SessionData](t),
 						registrationSessionStore: NewMockSessionStore[RegistrationSessionData](t),
-						userSessionStore:         NewMockSessionStore[UserSessionData](t),
+						userSessionStore:         NewMockUserSessionStore(t),
 					}
 					p.setupRoutes()
 					mux := http.NewServeMux()
